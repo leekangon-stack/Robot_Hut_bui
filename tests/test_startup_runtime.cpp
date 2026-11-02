@@ -1,0 +1,394 @@
+#include "Arduino.h"
+#include "boot_drive.hpp"
+#include <array>
+#include <vector>
+#include <string>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+struct Pulse { uint8_t pin; int level; uint32_t time; };
+std::array<int, 49> levels{};
+std::array<void (*)(void*), 49> handlers{};
+std::array<void*, 49> arguments{};
+std::vector<Pulse> events;
+std::vector<Pulse> motorWrites;
+struct MotorState { uint32_t at; int mask; };
+std::vector<MotorState> states;
+uint32_t nowUs = 0;
+int serialRoom = 64;
+unsigned frontTriggers = 0;
+std::array<uint32_t, 3> echoWidths{{5800, 5800, 5800}};
+std::string output;
+HardwareSerial Serial;
+void pinMode(uint8_t, int) {}
+bool delayCommand = false;
+int safetyReads = 0;
+int digitalRead(uint8_t pin) {
+  if (delayCommand && pin == 16 && ++safetyReads == 2) {
+    nowUs += 1000000u;
+    delayCommand = false;
+  }
+  return levels.at(pin);
+}
+void digitalWrite(uint8_t pin, int value) {
+  levels.at(pin) = value;
+  if (pin >= 4 && pin <= 7) motorWrites.push_back({pin, value, nowUs});
+  if (value == HIGH && pin >= 10 && pin <= 12) {
+    if (pin == 11) ++frontTriggers;
+    const uint8_t echoes[] = {8, 13, 15};
+    events.push_back({echoes[pin - 10], HIGH, nowUs + 500});
+    events.push_back({echoes[pin - 10], LOW, nowUs + 500 + echoWidths[pin - 10]});
+  }
+}
+uint32_t micros() { return nowUs; }
+void delayMicroseconds(uint32_t us) { nowUs += us; }
+void attachInterruptArg(uint8_t pin, void (*handler)(void*), void* arg, int) {
+  handlers.at(pin) = handler; arguments.at(pin) = arg;
+}
+void HardwareSerial::begin(unsigned long) {}
+int HardwareSerial::availableForWrite() { return serialRoom; }
+size_t HardwareSerial::write(const uint8_t* data, size_t size) {
+  output.append(reinterpret_cast<const char*>(data), size); return size;
+}
+void setup();
+void loop();
+void check(bool ok, const char* message) {
+  if (!ok) { std::fprintf(stderr, "FAIL: %s\n", message); std::exit(1); }
+}
+void step(uint32_t untilUs) {
+  for (auto it = events.begin(); it != events.end();) {
+    if (it->time <= untilUs) {
+      nowUs = it->time;
+      levels.at(it->pin) = it->level;
+      handlers.at(it->pin)(arguments.at(it->pin));
+      it = events.erase(it);
+    } else { ++it; }
+  }
+  nowUs = untilUs;
+  loop();
+  const int mask = levels[4] + 2 * levels[5] + 4 * levels[6] + 8 * levels[7];
+  if (states.empty() || states.back().mask != mask) states.push_back({nowUs, mask});
+}
+int main(int argc, char** argv) {
+  setup();
+  for (uint32_t t = 0; t < 5000000; t += 1000) {
+    step(t);
+    check(levels[4] == LOW && levels[5] == LOW && levels[6] == LOW && levels[7] == LOW,
+          "T01 GPIO boundary: all outputs LOW during entire five seconds");
+  }
+  if (argc > 1 && std::strcmp(argv[1], "stale_command") == 0) {
+    delayCommand = true;
+    step(5000000);
+    check(levels[4] == LOW && levels[5] == LOW && levels[6] == LOW && levels[7] == LOW,
+          "main rejects command delayed between planning and motor application");
+    for (const auto& write : motorWrites)
+      check(write.level == LOW, "stale startup command never pulses a motor HIGH");
+    for (int n = 0; n < 1000; ++n) step(nowUs + 1000u);
+    check(states.back().mask == 0, "main keeps stale command fault latched");
+    check(output.find("CONTROL_TIMEOUT") != std::string::npos, "main logs stale command fault");
+    std::puts("PASS: stale command rejected through real main path");
+    return 0;
+  }
+  step(5000000);
+  check(levels[4] == HIGH && levels[5] == LOW && levels[6] == HIGH && levels[7] == LOW,
+        "T01 GPIO boundary: confirmed clear path commands both wheels forward at5s");
+  motorWrites.clear();
+  for (uint32_t t = 5001000; t < 5050000; t += 1000) step(t);
+  check(motorWrites.empty(), "steady main loop does not pulse motors off then on");
+  // Timed GPIO echoes pass through the real sonar, controller and motor guard.
+  const auto runFor = [](uint32_t duration) {
+    const uint32_t start = nowUs + 1000;
+    for (uint32_t t = start; t < start + duration; t += 1000) step(t);
+  };
+  if (argc > 1 && std::strncmp(argv[1], "backup_turn_", 12) == 0) {
+    const bool right = std::strcmp(argv[1], "backup_turn_right") == 0;
+    echoWidths[1] = 580;
+    echoWidths[right ? 0 : 2] = 1160;
+    serialRoom = 0;
+    for (int n = 0; n < 1500 && states.back().mask != 10; ++n) runFor(1000);
+    check(states.back().mask == 10, "mandatory turn: reverse started");
+    echoWidths[1] = 2900;  // becomes clear while reversing, NOT while already turning
+    const int wanted = right ? 9 : 6;
+    const auto from = states.size();
+    bool pivotSeen = false, forwardSeen = false;
+    uint32_t pivotStart = 0;
+    for (int n = 0; n < 2500; ++n) {
+      runFor(1000);
+      const int mask = states.back().mask;
+      if (mask == wanted && !pivotSeen) { pivotSeen = true; pivotStart = nowUs; }
+      if (pivotSeen && mask == 0)
+        check(nowUs - pivotStart >= robot::kTurnMinUs, "clear echoes cannot stop pivot before minimum");
+      if (mask == 5) {
+        check(pivotSeen, "front clearing after reverse must not produce forward before pivot");
+        forwardSeen = true;
+        break;
+      }
+    }
+    check(pivotSeen && forwardSeen, "reverse, minimum pivot, settled forward complete");
+    for (size_t i = from; i + 1 < states.size(); ++i) {
+      if (states[i].mask == wanted) {
+        check(states[i + 1].mask == 0 && states[i + 1].at - states[i].at >= robot::kTurnMinUs &&
+              states[i + 1].at - states[i].at <= robot::kTurnMaxUs,
+              "physical pivot command has minimum and maximum duration");
+      }
+      check(states[i].mask != 10, "clearance cannot trigger another backup instead of pivot");
+    }
+    std::puts("PASS: near obstacle backs away, commits to800ms pivot, then resumes forward");
+    return 0;
+  }
+  if (argc > 1 && std::strcmp(argv[1], "autonomy") == 0) {
+    for (bool right : {false, true}) {
+      echoWidths.fill(2900);
+      echoWidths[1] = 1450;  //25cm: backup before pivot, not a25cm immediate release
+      echoWidths[right ? 0 : 2] = 1160;
+      const auto before = states.size();
+      const int turn = right ? 9 : 6;
+      for (int n = 0; n < 2000 && states.back().mask != turn; ++n) runFor(1000);
+      check(states.back().mask == turn, "autonomy reaches selected pivot");
+      bool backed = false;
+      for (size_t i = before; i < states.size(); ++i) {
+        backed = backed || states[i].mask == 10;
+        if (states[i].mask == turn) check(backed, "physical backup precedes pivot");
+      }
+      check(backed, "autonomy sequence contains reverse motor GPIO");
+      echoWidths.fill(2900);
+      runFor(3500000);
+      check(states.back().mask == 5, "autonomy continues forward and renews budgets");
+    }
+    echoWidths[1] = 0;  // invalid pulse, then let both recovery windows expire
+    runFor(6000000);
+    check(states.back().mask == 0, "persistent sensor failure stops motor GPIO");
+    echoWidths.fill(2900);
+    runFor(4000000);
+    check(states.back().mask == 5, "real main resumes after late sensor recovery without reset");
+    echoWidths[1] = 580;
+    const auto beforeTrap = states.size();
+    runFor(15000000);
+    unsigned backups = 0;
+    for (size_t i = beforeTrap; i < states.size(); ++i) backups += states[i].mask == 10;
+    check(backups == 2 && states.back().mask == 0, "trap caps total unobserved reverse pulses");
+    echoWidths.fill(2900);
+    runFor(4000000);
+    check(states.back().mask == 5, "path wait exits automatically when space becomes clear");
+    check(output.find("FW=autonomy-v4") != std::string::npos, "running firmware identifies itself");
+    check(output.find("AUTO_RETRY") != std::string::npos &&
+          output.find("AUTO_RECHECK") != std::string::npos, "recoverable stops are visible in log");
+    std::puts("PASS: continuous backup-turn route and automatic recovery through main/IRQ/GPIO");
+    return 0;
+  }
+  if (argc > 1 && std::strncmp(argv[1], "turn_flicker_", 13) == 0) {
+    const bool right = std::strcmp(argv[1], "turn_flicker_right") == 0;
+    serialRoom = 0;
+    echoWidths[1] = 1160;
+    echoWidths[right ? 0 : 2] = 1160;
+    const int wanted = right ? 9 : 6;
+    for (int n = 0; n < 2000 && states.back().mask != wanted; ++n) runFor(1000);
+    check(states.back().mask == wanted, "flicker: pivot starts");
+    const auto started = nowUs;
+    echoWidths[1] = 2900;  // exactly one valid clear front echo (50cm)
+    const auto triggered = frontTriggers;
+    for (int n = 0; n < 220 && frontTriggers == triggered; ++n) runFor(1000);
+    check(frontTriggers == triggered + 1, "flicker: clear echo was triggered");
+    echoWidths[1] = 1160;  // following front measurement is blocked again
+    runFor(5000);
+    check(states.back().mask == wanted, "one clear echo must not stop motor GPIO");
+    while (nowUs - started < 450000u) {
+      runFor(1000);
+      check(states.back().mask == wanted, "clear-then-blocked must keep pivot continuous");
+    }
+    echoWidths.fill(2900);  // sustained opening: confirm, stop, settle, then forward
+    runFor(900000);
+    check(states.back().mask == 5, "confirmed opening resumes forward after fresh settled sweep");
+    std::puts("PASS: transient clear echo cannot cut pivot at main/IRQ/GPIO boundary");
+    return 0;
+  }
+  if (argc > 1 && std::strncmp(argv[1], "turn_hold_", 10) == 0) {
+    const bool right = std::strcmp(argv[1], "turn_hold_right") == 0;
+    serialRoom = 0;
+    echoWidths[1] = 1160;  // front20 remains blocked; no early path-clear stop
+    echoWidths[right ? 0 : 2] = 1160;
+    const int wanted = right ? 9 : 6;
+    for (int n = 0; n < 2000 && states.back().mask != wanted; ++n) runFor(1000);
+    check(states.back().mask == wanted, "continuous turn starts through real main and sonar");
+    const auto started = nowUs;
+    motorWrites.clear();
+    while (nowUs - started < 990000u) {
+      runFor(1000);
+      check(states.back().mask == wanted, "blocked path holds pivot beyond old 150ms limit");
+      check(motorWrites.empty(), "steady pivot never pulses motor pins off and on");
+    }
+    while (states.back().mask == wanted && nowUs - started <= robot::kTurnMaxUs)
+      runFor(1000);
+    check(states.back().mask == 0 && nowUs - started <= robot::kTurnMaxUs,
+          "continuous pivot stops by its bounded deadline");
+    std::printf("PASS: %s uninterrupted GPIO pivot %lu us, blocked Serial\n",
+                right ? "right" : "left", static_cast<unsigned long>(nowUs - started));
+    return 0;
+  }
+  if (argc > 1 && std::strncmp(argv[1], "side_", 5) == 0) {
+    const bool reversing = std::strstr(argv[1], "reverse") != nullptr;
+    const bool rightTurn = std::strcmp(argv[1], "side_turn_right") == 0;
+    const bool ir = std::strcmp(argv[1], "side_ir") == 0;
+    const uint8_t side = std::strcmp(argv[1], "side_reverse_left") == 0 || rightTurn ? 0 : 2;
+    echoWidths[1] = reversing ? 580 : 1160;
+    if (!reversing) echoWidths[rightTurn ? 0 : 2] = 1160;
+    const int wanted = reversing ? 10 : (rightTurn ? 9 : 6);
+    for (int n = 0; n < 2000 && states.back().mask != wanted; ++n) runFor(1000);
+    check(states.back().mask == wanted, "side GPIO test starts requested movement");
+    // Block Serial while the new side echoes reach the controller and GPIO.
+    output.clear();
+    serialRoom = 0;
+    echoWidths[side] = 174;  // new valid echo at3cm on either side
+    for (int n = 0; n < 220 && states.back().mask != 0; ++n) runFor(1000);
+    check(states.back().mask == 0, "side danger stops all GPIO outputs despite blocked Serial");
+    const auto stopped = states.size();
+    runFor(500000);
+    check(states.size() == stopped && states.back().mask == 0,
+          "continuous near side echoes cannot restart pivot or reverse");
+    echoWidths[side] = 928;  //16cm: above stop threshold but below release threshold
+    runFor(300000);
+    check(states.size() == stopped, "side GPIO hysteresis prevents restart at16cm");
+    if (ir) { levels[16] = HIGH; runFor(1000); levels[16] = LOW; }
+    echoWidths.fill(5800);
+    serialRoom = 64;
+    runFor(1600000);
+    check(output.find("SIDE_BLOCKED") != std::string::npos,
+          "side stop is visible in log after Serial unblocks");
+    check(states.back().mask == (ir ? 0 : 5),
+          "side release reassesses fresh clear path while preserving IR fault");
+    std::puts("PASS: side stop and hysteresis at main/IRQ/GPIO boundary with blocked Serial");
+    return 0;
+  }
+  if (argc > 1 && (std::strcmp(argv[1], "reverse") == 0 ||
+                   std::strcmp(argv[1], "ir_reverse") == 0)) {
+    serialRoom = 0;
+    echoWidths[1] = 580;  // front10: stop, settle, take new echoes, reverse.
+    bool reversing = false;
+    for (int n = 0; n < 1000; ++n) {
+      runFor(1000);
+      if (levels[5] == HIGH && levels[7] == HIGH) { reversing = true; break; }
+    }
+    check(reversing && levels[4] == LOW && levels[6] == LOW,
+          "real sonar/main/guard drives both reverse motor pins with Serial blocked");
+    check(states.size() >= 3 && states[states.size() - 2].mask == 0 &&
+          states.back().at - states[states.size() - 2].at >= robot::kSettleUs,
+          "physical output command stays stopped before reversing");
+    const auto reverseStart = nowUs;
+    if (std::strcmp(argv[1], "ir_reverse") == 0) levels[16] = HIGH;
+    while (levels[5] == HIGH && levels[7] == HIGH) runFor(1000);
+    check(nowUs - reverseStart <= robot::kReverseMaxUs,
+          "reverse GPIO duration respects deadline despite blocked logger");
+    check(levels[4] == LOW && levels[5] == LOW && levels[6] == LOW && levels[7] == LOW,
+          "reverse ends with all motor pins LOW");
+    levels[16] = LOW;
+    echoWidths.fill(5800);
+    runFor(1800000);  // includes mandatory pivot, settling and fresh sweep
+    if (std::strcmp(argv[1], "ir_reverse") == 0) {
+      check(states.back().mask == 0, "reverse IR fault cannot restart after clear echoes");
+    } else {
+      check(states.back().mask == 5, "after backing away robot resumes forward with clear echoes");
+    }
+    std::puts("PASS: reverse at main/IRQ/GPIO boundary, bounded duration and IR priority");
+    return 0;
+  }
+  if (argc > 1) {
+    serialRoom = 0;
+    echoWidths[1] = 1160;  // front20, right20, left100 => turn left
+    echoWidths[2] = 1160;
+    bool turning = false;
+    for (int n = 0; n < 2000; ++n) {
+      runFor(1000);
+      if (levels[5] == HIGH && levels[6] == HIGH) { turning = true; break; }
+    }
+    check(turning, "T16 GPIO: real echo stream starts opposite-wheel left turn");
+    if (std::strcmp(argv[1], "ir_settle") == 0) {
+      runFor(robot::kTurnMaxUs + 5000);
+      check(levels[4] == LOW && levels[5] == LOW && levels[6] == LOW && levels[7] == LOW,
+            "T17 GPIO: turn ends before settling IR test");
+    }
+    levels[16] = HIGH;
+    runFor(1000);
+    check(levels[4] == LOW && levels[5] == LOW && levels[6] == LOW && levels[7] == LOW,
+          "T16/T17 GPIO: IR stops both motors despite full Serial buffer");
+    levels[16] = LOW;
+    echoWidths.fill(5800);
+    runFor(700000);
+    check(levels[4] == LOW && levels[5] == LOW && levels[6] == LOW && levels[7] == LOW,
+          "T16/T17 GPIO: IR latch forbids restart even with all clear echoes");
+    serialRoom = 64;
+    runFor(100000);
+    check(output.find("NO FLOOR OR SIGNAL LOST") != std::string::npos,
+          "IR stop reason reaches logger after Serial unblocks");
+    std::puts("PASS: CV05 turning/settling IR at real main/IRQ/motor GPIO boundary");
+    return 0;
+  }
+  serialRoom = 0;
+  echoWidths[1] = 1740;  // exactly30cm stop threshold
+  runFor(250000);
+  check(levels[4] == LOW && levels[5] == LOW && levels[6] == LOW && levels[7] == LOW,
+        "T04: near front echo stops both wheels despite blocked Serial");
+  echoWidths[1] = 1856;  // 32cm remains below restart threshold
+  for (int n = 0; n < 400; ++n) {
+    runFor(1000);
+    check(!(levels[4] == HIGH && levels[6] == HIGH), "T29: below35 cannot command forward; may turn");
+  }
+  echoWidths[1] = 2030;  // exactly35cm
+  runFor(robot::kTurnMinUs + robot::kSettleUs + 400000u);
+  check(levels[4] == HIGH && levels[6] == HIGH, "T29: 35cm restarts after fresh sweep");
+  for (uint8_t side : {0, 2}) {
+    echoWidths[side] = 870;  // exactly15cm
+    runFor(250000);
+    check(!(levels[4] == HIGH && levels[6] == HIGH), "T05: side15 stops forward; may avoid");
+    echoWidths[side] = 5800;
+    runFor(700000);
+    check(levels[4] == HIGH && levels[6] == HIGH, "T05: clear side permits assessed start");
+  }
+  // Exercise a right pivot with safe side clearances. A side15 stop must no
+  // longer be used to provoke a turn while that side is still blocked.
+  echoWidths[0] = 1160;
+  echoWidths[1] = 1160;
+  for (int n = 0; n < 2000 && states.back().mask != 9; ++n) runFor(1000);
+  check(states.back().mask == 9, "clear right side produces the right pivot GPIO pattern");
+  echoWidths.fill(5800);
+  runFor(robot::kTurnMinUs + robot::kSettleUs + 400000u);
+  check(states.back().mask == 5, "fresh clear path after right pivot resumes forward");
+  echoWidths[1] = 580;  // exactly10cm
+  runFor(250000);
+  check(levels[4] == LOW && levels[6] == LOW, "T26: front10 stops outputs");
+  echoWidths[1] = 5800;
+  runFor(robot::kTurnMinUs + robot::kSettleUs + 800000u);
+  check(levels[4] == HIGH && levels[6] == HIGH, "clear front resumes after close-obstacle recovery");
+  // Drain obstacle events before testing the independent IR event.
+  serialRoom = 64;
+  runFor(100000);
+  serialRoom = 0;
+  levels[16] = HIGH;
+  runFor(1000);
+  check(levels[4] == LOW && levels[6] == LOW,
+        "IR keeps outputs stopped even when serial cannot send");
+  levels[16] = LOW;
+  runFor(50000);
+  check(levels[4] == LOW && levels[6] == LOW, "T28 GPIO: LOW does not clear IR fault");
+  serialRoom = 64;
+  runFor(100000);
+  check(output.find("NAV=RUNNING MOTOR=FORWARD") != std::string::npos,
+        "log shows actual running state and commanded motion");
+  check(output.find("NO FLOOR OR SIGNAL LOST") != std::string::npos,
+        "log shows latched IR reason after LOW");
+  bool leftSeen = false, rightSeen = false;
+  for (size_t i = 0; i < states.size(); ++i) {
+    leftSeen = leftSeen || states[i].mask == 6;
+    rightSeen = rightSeen || states[i].mask == 9;
+    if (states[i].mask != 6 && states[i].mask != 9) continue;
+    check(i + 1 < states.size() && states[i + 1].mask == 0,
+          "T12 GPIO: each pivot ends in all motor outputs LOW");
+    check(states[i + 1].at - states[i].at <= robot::kTurnMaxUs,
+          "T12 GPIO: each pivot stays within the maximum turn duration");
+    if (i + 2 < states.size())
+      check(states[i + 2].at - states[i + 1].at >= robot::kSettleUs,
+            "T12 GPIO: no new motion before settling");
+  }
+  check(leftSeen && rightSeen, "T06/T07 GPIO: both opposite-wheel turn patterns observed");
+  std::puts("PASS: main startup, T04/T05/T26/T29 motor GPIO and nonblocking IR");
+}

@@ -1,0 +1,7 @@
+.pio/
+__pycache__/
+.vscode/
+*.pyc
+.env
+.env.*
+!.env.example

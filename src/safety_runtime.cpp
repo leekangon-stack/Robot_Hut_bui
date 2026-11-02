@@ -1,0 +1,120 @@
+#include "safety_runtime.hpp"
+#include <Arduino.h>
+#ifdef ARDUINO_ARCH_ESP32
+#include <esp_timer.h>
+#endif
+
+namespace robot {
+namespace {
+constexpr uint8_t kIrPin = 16;
+constexpr uint8_t kMotorPins[] = {4, 5, 6, 7};
+
+void writeMotion(Motion motion) {
+  int in1 = LOW, in2 = LOW, in3 = LOW, in4 = LOW;
+  switch (motion) {
+    case Motion::Forward: in1 = HIGH; in3 = HIGH; break;
+    case Motion::Reverse: in2 = HIGH; in4 = HIGH; break;
+    case Motion::TurnLeft: in2 = HIGH; in3 = HIGH; break;
+    case Motion::TurnRight: in1 = HIGH; in4 = HIGH; break;
+    case Motion::Stop: break;
+  }
+  // Remove the previous direction before enabling a new direction.
+  for (uint8_t pin : kMotorPins) digitalWrite(pin, LOW);
+  digitalWrite(4, in1);
+  digitalWrite(5, in2);
+  digitalWrite(6, in3);
+  digitalWrite(7, in4);
+}
+}  // namespace
+
+void SafetyRuntime::begin() {
+  if (initialized_) return;
+  for (uint8_t pin : kMotorPins) {
+    digitalWrite(pin, LOW);
+    pinMode(pin, OUTPUT);
+  }
+  pinMode(kIrPin, INPUT_PULLUP);
+  interlock_.observeIr(digitalRead(kIrPin) == HIGH);
+  initialized_ = true;
+#ifdef ARDUINO_ARCH_ESP32
+  esp_timer_create_args_t args{};
+  args.callback = [](void* owner) { static_cast<SafetyRuntime*>(owner)->serviceWatchdog(); };
+  args.arg = this;
+  args.name = "motor_guard";
+  esp_timer_handle_t timer = nullptr;
+  if (esp_timer_create(&args, &timer) != ESP_OK) {
+    timedOut_ = true;
+  } else if (esp_timer_start_periodic(timer, 5000) != ESP_OK) {
+    esp_timer_delete(timer);
+    timedOut_ = true;
+  }
+#endif
+}
+void SafetyRuntime::apply(Decision result) {
+  if (result.motion != applied_) {
+    writeMotion(result.motion);
+    applied_ = result.motion;
+  }
+}
+// Called with mux_ held by either the control loop or the timer task.
+Decision SafetyRuntime::guardLocked() {
+  if (applied_ != Motion::Stop && micros() - renewedUs_ >= 50000u) timedOut_ = true;
+  if (bounded_ && applied_ != Motion::Stop &&
+      static_cast<int32_t>(micros() - deadlineUs_) >= 0) deadlineExpired_ = true;
+  interlock_.observeIr(digitalRead(kIrPin) == HIGH);
+  Decision result = interlock_.decide(applied_);
+  if (timedOut_ && result.reason == StopReason::None)
+    result = {Motion::Stop, StopReason::ControlTimeout};
+  if (deadlineExpired_ && result.reason == StopReason::None)
+    result = {Motion::Stop, StopReason::Settling};
+  apply(result);
+  return result;
+}
+void SafetyRuntime::serviceWatchdog() {
+  portENTER_CRITICAL(&mux_);
+  guardLocked();
+  portEXIT_CRITICAL(&mux_);
+}
+Decision SafetyRuntime::observeIr() {
+  if (!initialized_) begin();
+  portENTER_CRITICAL(&mux_);
+  const auto result = guardLocked();
+  portEXIT_CRITICAL(&mux_);
+  return result;
+}
+Decision SafetyRuntime::tick(Motion requested, StopReason inhibit) {
+  return tick(requested, inhibit, micros(), false, 0);
+}
+Decision SafetyRuntime::tick(Motion requested, StopReason inhibit, uint32_t issuedUs,
+                             bool bounded, uint32_t deadlineUs) {
+  if (!initialized_) begin();
+  portENTER_CRITICAL(&mux_);
+  auto result = guardLocked();
+  const uint32_t now = micros();
+  const bool stopping = requested == Motion::Stop || inhibit != StopReason::None;
+  if (result.reason == StopReason::None || result.reason == StopReason::Settling) {
+    if (stopping) {
+      deadlineExpired_ = false;
+      bounded_ = false;
+      result = {Motion::Stop, inhibit};
+    } else if (now - issuedUs >= 50000u) {
+      timedOut_ = true;
+      result = {Motion::Stop, StopReason::ControlTimeout};
+    } else if (deadlineExpired_ || (bounded && static_cast<int32_t>(now - deadlineUs) >= 0)) {
+      deadlineExpired_ = true;
+      result = {Motion::Stop, StopReason::Settling};
+    } else {
+      // Repeated updates for one segment must not extend its absolute deadline.
+      if (bounded_ && bounded && applied_ == requested &&
+          static_cast<int32_t>(deadlineUs - deadlineUs_) > 0) deadlineUs = deadlineUs_;
+      bounded_ = bounded;
+      deadlineUs_ = deadlineUs;
+      renewedUs_ = issuedUs;
+      result = {requested, StopReason::None};
+    }
+    apply(result);
+  }
+  portEXIT_CRITICAL(&mux_);
+  return result;
+}
+}  // namespace robot

@@ -1,0 +1,89 @@
+#include "Arduino.h"
+#include "status_logger.hpp"
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+using namespace robot;
+HardwareSerial Serial;
+std::string output;
+int room = 64;
+void HardwareSerial::begin(unsigned long) {}
+int HardwareSerial::availableForWrite() { return room; }
+size_t HardwareSerial::write(const uint8_t* data, size_t size) {
+  output.append(reinterpret_cast<const char*>(data), size);
+  return size;
+}
+void check(bool ok, const char* message) {
+  if (!ok) { std::fprintf(stderr, "FAIL: %s\n", message); std::exit(1); }
+}
+int main() {
+  RangeBank bank;
+  StatusLogger logger;
+  const Decision decision{Motion::Stop, StopReason::RangeInitializing};
+  for (int i = 0; i < 20; ++i) logger.poll(bank, decision, false, 1000);
+  const size_t bytes = output.size();
+  logger.poll(bank, decision, false, 2000);
+  check(output.size() == bytes, "M5: unchanged status does not repeat event");
+  for (int i = 0; i < 20; ++i) logger.poll(bank, decision, false, 500000);
+  check(output.find("L=?/MISSING") != std::string::npos,
+        "M5: invalid distance not printed as old numeric value");
+  room = 0;
+  const size_t blockedBytes = output.size();
+  for (int i = 0; i < 20; ++i) logger.poll(bank, decision, true, 1000000);
+  check(output.size() == blockedBytes, "M5: serial with no room never writes/waits");
+  room = 64;
+  output.clear();
+  RangeBank transient;
+  transient.requireReady(0);
+  StatusLogger events;
+  const Decision recovering{Motion::Stop, StopReason::RangeRecovering};
+  transient.record(0, {RangeKind::NoRise, 0, 0}, 30000);
+  for (int i = 0; i < 10; ++i) events.poll(transient, recovering, false, 30000);
+  transient.record(0, {RangeKind::NoFall, 0, 65000}, 95000);
+  events.poll(transient, recovering, false, 95000);
+  transient.record(0, {RangeKind::Valid, 50, 130000}, 133000);
+  for (int i = 0; i < 20; ++i) events.poll(transient, recovering, false, 133000);
+  check(output.find("NO_FALL") != std::string::npos,
+        "M5: transient error while health unchanged is recorded before snapshot");
+  output.clear();
+  RangeBank distances;
+  distances.record(0, {RangeKind::Valid, 50, 1000}, 2000);
+  distances.record(1, {RangeKind::Valid, 35, 3000}, 4000);
+  distances.record(2, {RangeKind::Valid, 60, 5000}, 6000);
+  StatusLogger captured;
+  room = 0;
+  captured.poll(distances, {Motion::Forward, StopReason::None}, false, 7000,
+                DrivePhase::Running);
+  distances.record(1, {RangeKind::Valid, 20, 8000}, 9000);
+  room = 64;
+  for (int i = 0; i < 50; ++i)
+    captured.poll(distances, {Motion::Stop, StopReason::PathBlocked}, false,
+                  10000, DrivePhase::Assess);
+  check(output.find("MOTOR=FORWARD STOP=NONE L=50.0cm C=35.0cm R=60.0cm IR=0")
+          != std::string::npos,
+        "CV04: event keeps decision-time distances even when serial drains later");
+  output.clear();
+  StatusLogger turning;
+  for (int i = 0; i < 40; ++i)
+    turning.poll(distances, {Motion::Stop, StopReason::Settling}, false, 10000,
+                 DrivePhase::Settling, Motion::TurnLeft, 2);
+  check(output.find("DIR=TURN_LEFT TURNS=2") != std::string::npos,
+        "CV05: state event exposes retained avoidance direction and segment count");
+  output.clear();
+  StatusLogger reversing;
+  for (int i = 0; i < 40; ++i)
+    reversing.poll(distances, {Motion::Reverse, StopReason::None}, false, 10000,
+                   DrivePhase::Reversing);
+  check(output.find("NAV=REVERSING MOTOR=REVERSE") != std::string::npos,
+        "reverse motion and navigation have readable log labels");
+  check(std::string(stopReasonName(StopReason::ReverseLimit)).find("RESET REQUIRED") !=
+        std::string::npos, "reverse retry limit explains reset requirement");
+  output.clear();
+  StatusLogger side;
+  for (int i = 0; i < 40; ++i)
+    side.poll(distances, {Motion::Stop, StopReason::SideBlocked}, false, 10000,
+              DrivePhase::SideBlocked);
+  check(output.find("NAV=SIDE_BLOCKED MOTOR=STOP STOP=SIDE_BLOCKED") != std::string::npos,
+        "side stop explains why motors are held stopped");
+  std::puts("PASS: M5 bounded nonblocking events and snapshots");
+}
