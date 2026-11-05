@@ -1,0 +1,42 @@
+#pragma once
+#include "yaw_tracker.hpp"
+
+namespace robot {
+// MPU6050 on I2C: SDA = GPIO17, SCL = GPIO18, AD0 = GND (address 0x68).
+constexpr uint8_t kImuSda = 17;
+constexpr uint8_t kImuScl = 18;
+constexpr uint8_t kImuAddress = 0x68;
+// Gyro is read at most every 5 ms (200 Hz); a read takes about 0.2 ms.
+constexpr uint32_t kImuPeriodUs = 5000UL;
+// Calibration runs inside the 5 s boot hold, while the motors are certainly stopped.
+constexpr uint32_t kImuSettleUs = 500000UL;
+constexpr uint32_t kImuCalibrateUs = 3000000UL;
+// This many failed reads in a row mean the sensor is gone (about 100 ms).
+constexpr uint8_t kImuMaxFailures = 20;
+
+// Non-blocking: poll() every loop. A missing or failed MPU never stops the robot; the yaw is
+// simply reported as unavailable (ready() == false) and the reactive behaviour carries on.
+class ImuRuntime {
+ public:
+  void begin(uint32_t nowUs);
+  void poll(uint32_t nowUs);
+  bool ready() const { return status_ == ImuStatus::Ready; }
+  ImuStatus status() const { return status_; }
+  float yawDeg() const { return tracker_.yawDeg(); }
+  ImuReport report() const {
+    ImuReport r;
+    r.status = status_;
+    r.yawDeg = status_ == ImuStatus::Ready ? tracker_.yawDeg() : 0.0f;
+    return r;
+  }
+  uint8_t whoAmI() const { return whoAmI_; }
+  const YawTracker& tracker() const { return tracker_; }
+ private:
+  YawTracker tracker_;
+  ImuStatus status_ = ImuStatus::Missing;
+  uint32_t beginUs_ = 0;
+  uint32_t lastReadUs_ = 0;
+  uint8_t failures_ = 0;
+  uint8_t whoAmI_ = 0;
+};
+}  // namespace robot

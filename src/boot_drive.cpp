@@ -6,6 +6,10 @@ constexpr float kSideStopCm = 15.0f;
 constexpr float kFrontStartCm = 35.0f;
 constexpr float kFrontStopCm = 30.0f;
 constexpr float kFrontTooCloseCm = 10.0f;
+// A pivot (normal or escape) toward a side needs at least this much room on that side.
+constexpr float kPivotSideCm = 30.0f;
+constexpr uint8_t kEscapePivot = 1;
+constexpr uint8_t kEscapeReverse = 2;
 }
 void BootDrive::begin(uint32_t nowUs) {
   if (!initialized_) { bootUs_ = nowUs; initialized_ = true; }
@@ -25,11 +29,19 @@ Decision BootDrive::waitForPath(uint32_t nowUs) {
   phase_ = DrivePhase::WaitForPath;
   return {Motion::Stop, StopReason::NavigationWait};
 }
+void BootDrive::refillReverseBudget(uint32_t nowUs) {
+  // Blind reversing stays rate limited but is never exhausted for good.
+  if (reverseSegments_ > 0 && nowUs - reverseRefillUs_ >= kReverseRefillUs) {
+    --reverseSegments_;
+    reverseRefillUs_ = nowUs;
+  }
+}
 Decision BootDrive::reverse(uint32_t nowUs) {
   if (reverseSegments_ >= kMaxReverseSegments) {
     return waitForPath(nowUs);
   }
   ++reverseSegments_;  // An interrupted pulse still consumes its budget.
+  reverseRefillUs_ = nowUs;
   turnRequired_ = true;  // Backing creates distance, not a new heading.
   settledForEscape_ = false;
   reverseUs_ = nowUs;
@@ -37,6 +49,69 @@ Decision BootDrive::reverse(uint32_t nowUs) {
   ranges_.acknowledgeAssessment(nowUs);
   phase_ = DrivePhase::Reversing;
   return ranges_.decide(Motion::Reverse, nowUs);
+}
+// Called after the stop/settle/fresh-sweep of a side lock while a side is still <= release.
+// Picks ONE short bounded segment: pivot away from the blocked side, or back up. The two
+// alternate; if neither is safe/available the robot holds only until the next fresh sweep
+// (the reverse budget returns with time), it never waits forever.
+Decision BootDrive::startEscape(float left, float front, float right, uint32_t nowUs) {
+  refillReverseBudget(nowUs);
+  const bool leftBlocked = left <= kSideReleaseCm;
+  const bool rightBlocked = right <= kSideReleaseCm;
+  Motion pivot = Motion::Stop;
+  // Never pivot into a too-close front, and only toward a side with room.
+  if (front > kReverseTriggerCm) {
+    if (rightBlocked && !leftBlocked && left >= kPivotSideCm) pivot = Motion::TurnLeft;
+    if (leftBlocked && !rightBlocked && right >= kPivotSideCm) pivot = Motion::TurnRight;
+  }
+  const bool canReverse = enableReverse_ && reverseSegments_ < kMaxReverseSegments;
+  const bool alternate = lastEscape_ == kEscapePivot && canReverse;
+  const bool usePivot = pivot != Motion::Stop && !alternate;
+  if (!usePivot && !canReverse) {
+    stoppedUs_ = nowUs;  // re-evaluate on the next fresh sweep
+    return {Motion::Stop, StopReason::SideBlocked};
+  }
+  const bool leftWorse = left <= right;
+  escapeChannel_ = leftWorse ? 0 : 2;
+  escapeStartCm_ = leftWorse ? left : right;
+  escapeOtherStartCm_ = leftWorse ? right : left;
+  escapeUs_ = nowUs;
+  escaping_ = true;
+  escapeReverse_ = !usePivot;
+  escapeMotion_ = usePivot ? pivot : Motion::Reverse;
+  lastEscape_ = usePivot ? kEscapePivot : kEscapeReverse;
+  if (!usePivot) {
+    ++reverseSegments_;
+    reverseRefillUs_ = nowUs;
+    turnRequired_ = true;  // same rule as any backup: change heading before going forward
+  }
+  settledForEscape_ = false;
+  needPostStopSamples_ = false;
+  ranges_.acknowledgeAssessment(nowUs);
+  phase_ = DrivePhase::SideBlocked;  // log shows NAV=SIDE_BLOCKED with the moving MOTOR
+  return ranges_.decide(escapeMotion_, nowUs);
+}
+Decision BootDrive::escapeStep(uint32_t nowUs) {
+  const auto newer = [this](const RangeSample& s) {
+    return static_cast<int32_t>(s.triggeredUs - escapeUs_) >= 0;
+  };
+  const auto& blocked = ranges_.sample(escapeChannel_);
+  const auto& other = ranges_.sample(escapeChannel_ == 0 ? 2 : 0);
+  const auto& front = ranges_.sample(1);
+  const uint32_t elapsed = nowUs - escapeUs_;
+  bool done = elapsed >= (escapeReverse_ ? kReverseStopUs : kEscapePivotMaxUs);
+  if (newer(blocked)) {
+    // Getting worse: stop at once (no minimum). Clear: only after a minimum movement.
+    if (blocked.cm < escapeStartCm_ - kEscapeWorsenCm) done = true;
+    if (elapsed >= kEscapeMinUs && blocked.cm > kSideReleaseCm) done = true;
+  }
+  if (newer(other) && other.cm < escapeOtherStartCm_ - kEscapeWorsenCm) done = true;
+  if (!escapeReverse_ && newer(front) && front.cm <= kReverseTriggerCm) done = true;
+  if (done) {
+    escaping_ = false;
+    return settle(nowUs);  // sideBlocked_ stays set: settle, fresh sweep, then release or next step
+  }
+  return ranges_.decide(escapeMotion_, nowUs);
 }
 Decision BootDrive::tick(bool irFault, uint32_t nowUs) {
   if (!initialized_) begin(nowUs);
@@ -57,12 +132,14 @@ Decision BootDrive::tick(bool irFault, uint32_t nowUs) {
       // Never resume a pulse after sensor recovery or reuse pre-stop samples.
       settle(nowUs);
     }
-    if (phase_ == DrivePhase::TurningLeft || phase_ == DrivePhase::TurningRight) {
+    if (!escaping_ &&
+        (phase_ == DrivePhase::TurningLeft || phase_ == DrivePhase::TurningRight)) {
       // Sweeping sonar beams often lose one echo. Stop as required, but do not let
       // such dropouts burn the normal turn budget; they have their own cap.
       if (turnSegments_ > 0) --turnSegments_;
       if (sensorAbortedTurns_ < 255) ++sensorAbortedTurns_;
     }
+    escaping_ = false;  // an interrupted escape segment is never resumed
     phase_ = DrivePhase::Recovering;
     // Never reuse an interrupted motion or pre-recovery sweep.
     needPostStopSamples_ = true;
@@ -94,10 +171,13 @@ Decision BootDrive::tick(bool irFault, uint32_t nowUs) {
     phase_ = DrivePhase::FaultHeld;
     return {Motion::Stop, heldReason_};
   }
+  // A side escape segment in progress is supervised by escapeStep (its own abort rules).
+  if (escaping_) return escapeStep(nowUs);
   // Every motion sweeps part of the body past both sides. Stop even if the
   // obstacle is opposite the pivot direction or appears during a reverse.
   if (!sideBlocked_ && (left <= kSideStopCm || right <= kSideStopCm)) {
     sideBlocked_ = true;
+    lastEscape_ = 0;
     settle(nowUs);
     return {Motion::Stop, StopReason::SideBlocked};
   }
@@ -107,26 +187,22 @@ Decision BootDrive::tick(bool irFault, uint32_t nowUs) {
       return {Motion::Stop, StopReason::SideBlocked};
     }
     phase_ = DrivePhase::SideBlocked;
-    // Keep this latch through sonar recovery and front-distance changes.
-    // Do not let assessment start another pivot/reverse while still too close.
-    if (left <= kSideReleaseCm || right <= kSideReleaseCm) {
-      // Keep the release epoch recent during an arbitrarily long wait. Signed
-      // timestamp ordering is only valid within half the micros() range.
-      stoppedUs_ = nowUs;
-      return {Motion::Stop, StopReason::SideBlocked};
-    }
+    const bool stillBlocked = left <= kSideReleaseCm || right <= kSideReleaseCm;
+    // Releasing the lock and starting an escape both need a sweep triggered after the stop.
     for (uint8_t i = 0; i < 3; ++i) {
       if (static_cast<int32_t>(ranges_.sample(i).triggeredUs - stoppedUs_) < 0)
-        return {Motion::Stop, StopReason::AssessmentRequired};
+        return {Motion::Stop, stillBlocked ? StopReason::SideBlocked
+                                           : StopReason::AssessmentRequired};
     }
+    if (stillBlocked) return startEscape(left, front, right, nowUs);
     sideBlocked_ = false;
+    lastEscape_ = 0;
     phase_ = DrivePhase::Assess;
   }
   if (phase_ == DrivePhase::Reversing) {
     const bool clearanceSeen = front >= kReverseReleaseCm &&
         static_cast<int32_t>(ranges_.sample(1).triggeredUs - reverseUs_) >= 0;
     if (nowUs - reverseUs_ >= kReverseStopUs || clearanceSeen) {
-      backedForTurn_ = true;
       turnsSinceBackup_ = 0;
       return settle(nowUs);
     }
@@ -157,7 +233,6 @@ Decision BootDrive::tick(bool irFault, uint32_t nowUs) {
         turnClearSamples_ >= kTurnClearSamples;
     if (pathSeen || nowUs - turnUs_ >= kTurnMaxUs) {
       turnRequired_ = false;  // Only a normally completed pivot satisfies this step.
-      if (!pathSeen && turnsSinceBackup_ >= 2) backedForTurn_ = false;
       return settle(nowUs);
     }
     return ranges_.decide(turningLeft ? Motion::TurnLeft : Motion::TurnRight, nowUs);
@@ -165,6 +240,13 @@ Decision BootDrive::tick(bool irFault, uint32_t nowUs) {
   if (phase_ == DrivePhase::WaitForPath) {
     if (nowUs - navigationWaitUs_ < kNavigationRetryUs)
       return {Motion::Stop, StopReason::NavigationWait};
+    // A completed recheck renews the pivot budgets and drops a pending "must turn" flag so a
+    // cleared route (or an open front) is used instead of waiting for ever. Pivots stay guarded
+    // by sonar, side stop, IR and deadlines. Blind reversing only returns at a limited rate.
+    turnSegments_ = 0;
+    sensorAbortedTurns_ = 0;
+    turnRequired_ = false;
+    refillReverseBudget(nowUs);
     phase_ = DrivePhase::Assess;
   }
   if (phase_ == DrivePhase::Settling) {
@@ -178,37 +260,43 @@ Decision BootDrive::tick(bool irFault, uint32_t nowUs) {
     sensorAbortedTurns_ = 0;
     reverseSegments_ = 0;
     turnsSinceBackup_ = 0;
-    backedForTurn_ = false;
     turnDirection_ = Motion::Stop;
   }
   if (turnRequired_ || left <= kSideStopCm || right <= kSideStopCm ||
       (wasRunning ? front <= kFrontStopCm : front < kFrontStartCm)) {
     if (wasRunning || !needPostStopSamples_) {
-      settledForEscape_ = false;
-      stoppedUs_ = nowUs;
       needPostStopSamples_ = true;
-      phase_ = DrivePhase::Assess;
+      if (enableReverse_) {
+        // Brake for the full settle interval right away. The next decision (turn or backup)
+        // then only needs a sweep triggered after it, and no second stop.
+        settledForEscape_ = true;
+        settlingUs_ = nowUs;
+        stoppedUs_ = nowUs + kSettleUs;
+        phase_ = DrivePhase::Settling;
+      } else {
+        settledForEscape_ = false;
+        stoppedUs_ = nowUs;
+        phase_ = DrivePhase::Assess;
+      }
       return {Motion::Stop, StopReason::PathBlocked};
     }
     for (uint8_t i = 0; i < 3; ++i) {
       if (static_cast<int32_t>(ranges_.sample(i).triggeredUs - stoppedUs_) < 0)
         return {Motion::Stop, StopReason::AssessmentRequired};
     }
-    // One bounded backup creates room BEFORE the first pivot of an encounter.
-    // After backup, commit to the turn instead of repeatedly choosing reverse.
-    if (enableReverse_ && (front <= kReverseTriggerCm ||
-        (!backedForTurn_ && front <= kFrontStopCm && reverseSegments_ < kMaxReverseSegments))) {
+    // Turn first: back up only when the front is too close (or no side has room to pivot).
+    if (enableReverse_ && front <= kReverseTriggerCm) {
       if (!settledForEscape_) return settle(nowUs);
       return reverse(nowUs);
     }
-    if (left >= 30 || right >= 30) {
+    if (left >= kPivotSideCm || right >= kPivotSideCm) {
       if (turnSegments_ >= kMaxTurnSegments || sensorAbortedTurns_ >= kMaxTurnSegments) {
         return waitForPath(nowUs);
       }
       Motion turn = turnDirection_;
-      if (!((turn == Motion::TurnLeft && left >= 30) ||
-            (turn == Motion::TurnRight && right >= 30))) {
-        turn = left >= 30 && (right < 30 || right - left <= 5)
+      if (!((turn == Motion::TurnLeft && left >= kPivotSideCm) ||
+            (turn == Motion::TurnRight && right >= kPivotSideCm))) {
+        turn = left >= kPivotSideCm && (right < kPivotSideCm || right - left <= 5)
             ? Motion::TurnLeft : Motion::TurnRight;
       }
       turnDirection_ = turn;
@@ -216,7 +304,7 @@ Decision BootDrive::tick(bool irFault, uint32_t nowUs) {
       ++turnSegments_;
       ++turnsSinceBackup_;
       // After two unsuccessful pivots, try the other eligible direction.
-      if (turnsSinceBackup_ > 2 && left >= 30 && right >= 30) {
+      if (turnsSinceBackup_ > 2 && left >= kPivotSideCm && right >= kPivotSideCm) {
         turn = turn == Motion::TurnLeft ? Motion::TurnRight : Motion::TurnLeft;
         turnDirection_ = turn;
         turnsSinceBackup_ = 1;

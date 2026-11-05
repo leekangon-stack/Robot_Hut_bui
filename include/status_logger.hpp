@@ -1,14 +1,18 @@
 #pragma once
 #include "range_bank.hpp"
+#include "yaw_tracker.hpp"
 #include <cstddef>
 
 namespace robot {
 // Bounded output at the serial boundary; sensor/IR decisions never wait on it.
 class StatusLogger {
  public:
+  // pins: real output levels of motor GPIO4..7 (bit0 = GPIO4), diagnostics only.
+  // imu: yaw angle and sensor state, printed as YAW=<deg> or YAW=?<STATE>.
   void poll(const RangeBank& bank, Decision decision, bool irHigh, uint32_t nowUs,
             DrivePhase phase = DrivePhase::SensorOnly,
-            Motion direction = Motion::Stop, uint8_t segments = 0);
+            Motion direction = Motion::Stop, uint8_t segments = 0,
+            uint8_t pins = 0, ImuReport imu = ImuReport());
  private:
   struct Event {
     RangeHealth health; StopReason reason; uint32_t atUs;
@@ -18,6 +22,8 @@ class StatusLogger {
     bool irHigh = false;
     Motion direction = Motion::Stop;
     uint8_t segments = 0;
+    uint8_t pins = 0;
+    ImuReport imu{};
   };
   void enqueue(Event event);
   Event events_[8]{};

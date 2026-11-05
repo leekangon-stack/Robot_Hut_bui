@@ -85,5 +85,48 @@ int main() {
               DrivePhase::SideBlocked);
   check(output.find("NAV=SIDE_BLOCKED MOTOR=STOP STOP=SIDE_BLOCKED") != std::string::npos,
         "side stop explains why motors are held stopped");
+  output.clear();
+  StatusLogger pinned;
+  for (int i = 0; i < 40; ++i)
+    pinned.poll(distances, {Motion::TurnLeft, StopReason::None}, false, 10000,
+                DrivePhase::TurningLeft, Motion::TurnLeft, 1, 0x06);
+  check(output.find("PINS=0110") != std::string::npos,
+        "log exposes real motor pin levels (left pivot = GPIO5 and GPIO6 HIGH)");
+  // YAW: angle when the MPU is ready, otherwise the reason it is unavailable.
+  output.clear();
+  StatusLogger yawReady;
+  ImuReport ready;
+  ready.status = ImuStatus::Ready;
+  ready.yawDeg = -12.34f;
+  for (int i = 0; i < 40; ++i)
+    yawReady.poll(distances, {Motion::Stop, StopReason::Settling}, false, 10000,
+                  DrivePhase::Settling, Motion::Stop, 0, 0, ready);
+  check(output.find("YAW=-12.3\n") != std::string::npos, "log shows the yaw angle when the MPU is ready");
+  output.clear();
+  StatusLogger yawMissing;
+  for (int i = 0; i < 40; ++i)
+    yawMissing.poll(distances, {Motion::Stop, StopReason::Settling}, false, 10000,
+                    DrivePhase::Settling);
+  check(output.find("YAW=?MISSING\n") != std::string::npos, "log says why yaw is unavailable");
+  output.clear();
+  StatusLogger yawCal;
+  ImuReport calibrating;
+  calibrating.status = ImuStatus::Calibrating;
+  for (int i = 0; i < 40; ++i)
+    yawCal.poll(distances, {Motion::Stop, StopReason::Settling}, false, 10000,
+                DrivePhase::Settling, Motion::Stop, 0, 0, calibrating);
+  check(output.find("YAW=?CAL\n") != std::string::npos, "log shows calibration in progress");
+  // Longest realistic state line must still end with a newline (no truncation).
+  output.clear();
+  RangeBank broken;
+  for (uint8_t ch = 0; ch < 3; ++ch) broken.record(ch, {RangeKind::OutOfRange, 0, 1000}, 2000);
+  StatusLogger longest;
+  ImuReport failed;
+  failed.status = ImuStatus::CalibrationFailed;
+  for (int i = 0; i < 120; ++i)
+    longest.poll(broken, {Motion::TurnRight, StopReason::NoFloorOrIrSignalLost}, true, 4000000000u,
+                 DrivePhase::SideBlocked, Motion::TurnRight, 255, 0x0f, failed);
+  check(output.find("PINS=1111 YAW=?CAL_FAIL\n") != std::string::npos,
+        "the longest log line is not truncated");
   std::puts("PASS: M5 bounded nonblocking events and snapshots");
 }

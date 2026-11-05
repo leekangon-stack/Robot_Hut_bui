@@ -60,9 +60,11 @@ int main() {
       check(r.tick().motion == Motion::Reverse, "new full sweep permits reverse");
     } else {
       r.sweep(r.now + 1000u, 50, cm, 50);
-      check(r.tick().motion == Motion::Stop, "ordinary obstacle prepares backup before turn");
+      check(r.tick().motion == Motion::Stop, "ordinary obstacle brakes before moving again");
       r.freshAfterSettle(50, cm, 50);
-      check(r.tick().motion == Motion::Reverse, "backup also precedes turn above18");
+      check(r.tick().motion == Motion::TurnLeft,
+            "above18 with an open side: turn at once, no backup");
+      check(r.drive.reverseSegments() == 0, "no backup was spent on an obstacle above18");
     }
   }
   Robot pulse;
@@ -124,7 +126,7 @@ int main() {
 
   Robot turning;
   turning.front(30);
-  turning.sweep(turning.now + 1000u, 50, 32, 20);
+  turning.freshAfterSettle(50, 32, 20);
   check(turning.tick().motion == Motion::TurnLeft, "setup pivot");
   check(turning.front(18).motion == Motion::Stop &&
         turning.drive.phase() == DrivePhase::Settling, "close front interrupts pivot before reverse");

@@ -17,12 +17,23 @@ constexpr uint32_t kReverseMaxUs = 200000UL;
 // Request STOP early to leave scheduling margin (GPIO tests step at 1 ms).
 constexpr uint32_t kReverseStopUs = kReverseMaxUs - 2000UL;
 constexpr uint8_t kMaxReverseSegments = 2;
-constexpr uint32_t kNavigationRetryUs = 3000000UL;
+// Short recheck after the pivot budget is used up (the pivot budget is renewed afterwards).
+constexpr uint32_t kNavigationRetryUs = 1000000UL;
+// Blind reversing is rate limited, never exhausted for good: one unit returns per period.
+constexpr uint32_t kReverseRefillUs = 5000000UL;
 constexpr uint32_t kSensorRetryUs = 1000000UL;
+// Reverse only when the front is this close (otherwise pivot first when a side is open).
 constexpr float kReverseTriggerCm = 18.0f;
 constexpr float kReverseReleaseCm = 35.0f;
 // Once either side reaches 15 cm, require both sides above this before release.
 constexpr float kSideReleaseCm = 18.0f;
+// Side-lock escape: short bounded segments that move the robot out of a side lock.
+// An escape pivot turns AWAY from the blocked side; escape reverse uses the shared reverse budget.
+constexpr uint32_t kEscapePivotMaxUs = 500000UL;
+// A segment may only end as "successful" after this long (aborts for danger are immediate).
+constexpr uint32_t kEscapeMinUs = 150000UL;
+// Abort an escape segment when the blocked side reading gets this much worse.
+constexpr float kEscapeWorsenCm = 3.0f;
 // Reserve one 5 ms watchdog interval before the segment limit.
 constexpr uint32_t kMotionDeadlineMarginUs = 5000u;
 class BootDrive {
@@ -32,10 +43,13 @@ class BootDrive {
   void begin(uint32_t nowUs);
   Decision tick(bool irFault, uint32_t nowUs);
   bool motionBounded() const {
-    return phase_ == DrivePhase::Reversing || phase_ == DrivePhase::TurningLeft ||
-           phase_ == DrivePhase::TurningRight;
+    return escaping_ || phase_ == DrivePhase::Reversing ||
+           phase_ == DrivePhase::TurningLeft || phase_ == DrivePhase::TurningRight;
   }
   uint32_t motionDeadlineUs() const {
+    if (escaping_)
+      return escapeUs_ + (escapeReverse_ ? kReverseMaxUs : kEscapePivotMaxUs) -
+             kMotionDeadlineMarginUs;
     return phase_ == DrivePhase::Reversing ? reverseUs_ + kReverseMaxUs - kMotionDeadlineMarginUs
                                           : turnUs_ + kTurnMaxUs - kMotionDeadlineMarginUs;
   }
@@ -48,6 +62,9 @@ class BootDrive {
   Decision settle(uint32_t nowUs);
   Decision reverse(uint32_t nowUs);
   Decision waitForPath(uint32_t nowUs);
+  Decision startEscape(float left, float front, float right, uint32_t nowUs);
+  Decision escapeStep(uint32_t nowUs);
+  void refillReverseBudget(uint32_t nowUs);
   RangeBank& ranges_;
   const bool enableReverse_;
   uint32_t bootUs_ = 0;
@@ -56,9 +73,17 @@ class BootDrive {
   bool needPostStopSamples_ = false;
   bool settledForEscape_ = false;
   bool sideBlocked_ = false;
-  bool backedForTurn_ = false;
   bool turnRequired_ = false;
   bool sensorRetryPending_ = false;
+  bool escaping_ = false;
+  bool escapeReverse_ = false;
+  uint8_t lastEscape_ = 0;  // 0 none, 1 pivot, 2 reverse
+  uint8_t escapeChannel_ = 0;
+  float escapeStartCm_ = 0;
+  float escapeOtherStartCm_ = 0;
+  Motion escapeMotion_ = Motion::Stop;
+  uint32_t escapeUs_ = 0;
+  uint32_t reverseRefillUs_ = 0;
   uint32_t sensorRetryUs_ = 0;
   uint32_t navigationWaitUs_ = 0;
   uint8_t turnsSinceBackup_ = 0;

@@ -56,6 +56,13 @@ const char* drivePhaseName(DrivePhase phase) {
   }
   return "UNKNOWN";
 }
+void formatYaw(const ImuReport& imu, char (&out)[16]) {
+  if (imu.status == ImuStatus::Ready) {
+    std::snprintf(out, sizeof(out), "%.1f", static_cast<double>(imu.yawDeg));
+  } else {
+    std::snprintf(out, sizeof(out), "?%s", imuStatusName(imu.status));
+  }
+}
 const char* motionName(Motion motion) {
   switch (motion) {
     case Motion::Stop: return "STOP";
@@ -76,7 +83,8 @@ void StatusLogger::enqueue(Event event) {
     }
 }
 void StatusLogger::poll(const RangeBank& bank, Decision decision, bool irHigh,
-                        uint32_t nowUs, DrivePhase phase, Motion direction, uint8_t segments) {
+                        uint32_t nowUs, DrivePhase phase, Motion direction, uint8_t segments,
+                        uint8_t pins, ImuReport imu) {
   if (!seen_ || bank.health() != previousHealth_ || decision.reason != previousReason_ ||
       phase != previousPhase_ || decision.motion != previousMotion_ ||
       direction != previousDirection_ || segments != previousSegments_) {
@@ -86,6 +94,8 @@ void StatusLogger::poll(const RangeBank& bank, Decision decision, bool irHigh,
     event.irHigh = irHigh;
     event.direction = direction;
     event.segments = segments;
+    event.pins = pins;
+    event.imu = imu;
     enqueue(event);
     previousHealth_ = bank.health();
     previousReason_ = decision.reason;
@@ -117,12 +127,16 @@ void StatusLogger::poll(const RangeBank& bank, Decision decision, bool irHigh,
                       static_cast<unsigned long>(event.atUs / 1000),
                       channels[event.channel], rangeKindName(event.kind));
       } else {
-        std::snprintf(pending_, sizeof(pending_), "EVENT FW=autonomy-v4 t=%lu SENSOR=%s NAV=%s MOTOR=%s STOP=%s L=%s C=%s R=%s IR=%d DIR=%s TURNS=%u\n",
+        char yaw[16];
+        formatYaw(event.imu, yaw);
+        std::snprintf(pending_, sizeof(pending_), "EVENT FW=autonomy-v4 t=%lu SENSOR=%s NAV=%s MOTOR=%s STOP=%s L=%s C=%s R=%s IR=%d DIR=%s TURNS=%u PINS=%u%u%u%u YAW=%s\n",
                     static_cast<unsigned long>(event.atUs / 1000),
                     rangeHealthName(event.health), drivePhaseName(event.phase),
                     motionName(event.motion), stopReasonName(event.reason),
                     event.ranges[0], event.ranges[1], event.ranges[2], event.irHigh ? 1 : 0,
-                    motionName(event.direction), static_cast<unsigned>(event.segments));
+                    motionName(event.direction), static_cast<unsigned>(event.segments),
+                    event.pins & 1u, (event.pins >> 1) & 1u,
+                    (event.pins >> 2) & 1u, (event.pins >> 3) & 1u, yaw);
       }
     } else if (dropped_ > 0) {
       std::snprintf(pending_, sizeof(pending_), "LOG_DROPPED=%lu\n",
@@ -132,13 +146,16 @@ void StatusLogger::poll(const RangeBank& bank, Decision decision, bool irHigh,
       snapshotUs_ = nowUs;
       char ranges[3][36];
       formatRanges(bank, nowUs, ranges);
+      char yaw[16];
+      formatYaw(imu, yaw);
       std::snprintf(pending_, sizeof(pending_),
-                    "FW=autonomy-v4 t=%lu L=%s C=%s R=%s IR=%d SENSOR=%s NAV=%s MOTOR=%s STOP=%s DIR=%s TURNS=%u\n",
+                    "FW=autonomy-v4 t=%lu L=%s C=%s R=%s IR=%d SENSOR=%s NAV=%s MOTOR=%s STOP=%s DIR=%s TURNS=%u PINS=%u%u%u%u YAW=%s\n",
                     static_cast<unsigned long>(nowUs / 1000),
                     ranges[0], ranges[1], ranges[2], irHigh ? 1 : 0,
                     rangeHealthName(bank.health()), drivePhaseName(phase),
                     motionName(decision.motion), stopReasonName(decision.reason),
-                    motionName(direction), static_cast<unsigned>(segments));
+                    motionName(direction), static_cast<unsigned>(segments),
+                    pins & 1u, (pins >> 1) & 1u, (pins >> 2) & 1u, (pins >> 3) & 1u, yaw);
     }
     length_ = std::strlen(pending_);
     if (length_ == 0) return;

@@ -33,7 +33,10 @@ struct Robot {
     last = drive.tick(ir, now);
     if (last.motion != Motion::Stop) {
       check(bank.health() == RangeHealth::Ready, "motion requires confirmed sensor health");
-      check(bank.sample(0).cm > 15 && bank.sample(2).cm > 15, "both sides guarded");
+      // Normal motion needs both sides > 15 cm. A side-lock escape segment (phase SIDE_BLOCKED)
+      // is the one deliberate exception: it moves AWAY from a blocked side.
+      if (drive.phase() != DrivePhase::SideBlocked)
+        check(bank.sample(0).cm > 15 && bank.sample(2).cm > 15, "both sides guarded");
       check(!ir, "IR always wins");
     }
     if (last.motion != previous) {
@@ -45,7 +48,6 @@ struct Robot {
       }
       if (last.motion == Motion::TurnLeft || last.motion == Motion::TurnRight) {
         if (last.motion == Motion::TurnLeft) ++leftStarts; else ++rightStarts;
-        check(reverseStarts > 0, "normal blocked encounter backs up before its first turn");
         check(now - stopStarted >= kSettleUs, "turn starts after stopped interval");
       }
       if (last.motion == Motion::Stop) stopStarted = now;
@@ -111,29 +113,31 @@ int main() {
     noPivotRoom.cm = {{20, 10, 20}};
     check(noPivotRoom.until(Motion::Reverse, 2000000u), "no pivot room: backup starts");
     noPivotRoom.cm[1] = 50;
-    noPivotRoom.run(8000000u);
-    check(noPivotRoom.last.motion == Motion::Stop && noPivotRoom.reverseStarts == 1,
-          "no eligible turn holds instead of advancing or repeating backup with clear front");
-    noPivotRoom.cm[0] = 50;
-    bool eligibleTurn = false;
+    // No side has room to pivot and the front is open: the pending-turn rule must not become a
+    // permanent hold. After one short recheck the robot drives on instead of waiting for ever.
+    check(noPivotRoom.until(Motion::Forward, 4000000u) && noPivotRoom.reverseStarts == 1,
+          "no eligible turn: short recheck then forward, no repeated backup, no permanent hold");
+
+    Robot opening(origin);
+    opening.cm = {{20, 10, 20}};
+    check(opening.until(Motion::Reverse, 2000000u), "opening: backup starts");
+    opening.cm = {{50, 50, 20}};
+    bool openingTurn = false;
     for (unsigned i = 0; i < 4000; ++i) {
-      noPivotRoom.step();
-      check(noPivotRoom.last.motion != Motion::Forward, "new side opening still requires turn first");
-      if (noPivotRoom.last.motion == Motion::TurnLeft) { eligibleTurn = true; break; }
+      opening.step();
+      check(opening.last.motion != Motion::Forward, "new side opening still requires turn first");
+      if (opening.last.motion == Motion::TurnLeft) { openingTurn = true; break; }
     }
-    check(eligibleTurn, "side opening releases pending turn automatically");
+    check(openingTurn, "side opening releases pending turn automatically");
     Robot route(origin);
     for (unsigned encounter = 0; encounter < 4; ++encounter) {
       const bool right = encounter % 2 != 0;
       route.cm = right ? std::array<float, 3>{{20, 25, 50}} : std::array<float, 3>{{50, 25, 20}};
       const auto reverses = route.reverseStarts;
-      check(route.until(Motion::Reverse, 2000000u), "ordinary obstacle initiates backup");
-      // At25cm the old reverse release threshold must not end this backup immediately.
-      route.run(100000u);
-      check(route.last.motion == Motion::Reverse, "25cm still allows the short backup to finish");
+      // Front 25 cm is > 18 cm and a side is open: turn at once, no backup.
       check(route.until(right ? Motion::TurnRight : Motion::TurnLeft, 2000000u),
-            "backup commits to the selected turn");
-      check(route.reverseStarts == reverses + 1, "one backup, not a repeated backup loop");
+            "ordinary obstacle turns immediately");
+      check(route.reverseStarts == reverses, "no backup for an obstacle that is not too close");
       route.cm.fill(50);
       check(route.until(Motion::Forward, 1500000u), "opening resumes forward automatically");
       route.run(2200000u);
@@ -142,9 +146,13 @@ int main() {
     }
     Robot trapped(origin);
     trapped.cm = {{50, 10, 50}};
-    trapped.run(15000000u);
+    for (unsigned i = 0; i < 3000 && trapped.reverseStarts < 2; ++i) trapped.run(1000u);
+    check(trapped.reverseStarts == 2, "trap: the two budgeted backups happen");
+    trapped.run(4800000u);
     check(trapped.reverseStarts == 2 && trapped.last.motion == Motion::Stop,
-          "persistent trap cannot turn auto retry into unlimited blind reversing");
+          "blind reversing is rate limited: no extra backup within one refill period");
+    check(trapped.until(Motion::Reverse, 1500000u),
+          "the backup budget returns with time, so a trap never ends in a permanent hold");
     check(trapped.drive.phase() != DrivePhase::FaultHeld, "navigation exhaustion is not a reset latch");
     trapped.cm.fill(50);
     check(trapped.until(Motion::Forward, 4000000u), "cleared trap resumes without reset");
@@ -152,12 +160,25 @@ int main() {
     Robot turning(origin);
     turning.cm = {{50, 25, 50}};
     turning.run(25000000u);
-    check(turning.reverseStarts == 2 && turning.leftStarts > 0 && turning.rightStarts > 0,
-          "stuck navigation backs up within budget and tries both eligible directions");
-    check(turning.leftStarts + turning.rightStarts == kMaxTurnSegments,
-          "automatic rechecks do not replenish turn budget while still trapped");
+    check(turning.reverseStarts == 0 && turning.leftStarts > 0 && turning.rightStarts > 0,
+          "front 25 cm with both sides open: no backup, tries both eligible directions");
+    check(turning.leftStarts + turning.rightStarts > kMaxTurnSegments,
+          "after the short recheck the turn budget renews, so the robot keeps trying");
     turning.cm.fill(50);
     check(turning.until(Motion::Forward, 4000000u), "turn exhaustion recovers when route opens");
+
+    // Regression from a real log: front sits at 34 cm (between the 30 cm stop and
+    // 35 cm start thresholds), sides are open, pivots never see a path. Forward
+    // needs front >= 35 and budgets only renew after 2 s of forward, so the old
+    // code stayed in WAIT_FOR_PATH forever.
+    Robot stuck(origin);
+    stuck.cm = {{50, 10, 50}};
+    check(stuck.until(Motion::Reverse, 2000000u), "stuck: first backup starts");
+    stuck.cm[1] = 34;
+    stuck.run(30000000u);
+    check(stuck.reverseStarts == 1, "stuck: no extra blind reversing");
+    check(stuck.leftStarts + stuck.rightStarts > kMaxTurnSegments,
+          "stuck: exhausted turn budget renews after a 3 s wait, no reset needed");
 
     Robot sensor(origin);
     sensor.bad = 1;

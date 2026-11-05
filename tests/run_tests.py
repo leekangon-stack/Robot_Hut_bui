@@ -11,11 +11,11 @@ with tempfile.TemporaryDirectory(prefix='.host-tests-', dir=root) as temp:
     for name, sources in [
         ('safety', ['tests/test_safety.cpp']),
         ('runtime', ['tests/test_runtime.cpp', 'src/safety_runtime.cpp',
-                     'src/main.cpp', 'src/range_bank.cpp', 'src/sonar_sweep.cpp',
-                     'src/sonar_runtime.cpp', 'src/status_logger.cpp', 'src/boot_drive.cpp']),
+                     'src/main.cpp', 'src/imu_runtime.cpp', 'tests/wire_mock.cpp', 'src/range_bank.cpp', 'src/sonar_sweep.cpp',
+                     'src/sonar_runtime.cpp', 'src/status_logger.cpp', 'src/yaw_tracker.cpp', 'src/boot_drive.cpp']),
         ('ranges', ['tests/test_ranges.cpp', 'src/range_bank.cpp']),
         ('sonar', ['tests/test_sonar.cpp', 'src/sonar_sweep.cpp', 'src/range_bank.cpp']),
-        ('logger', ['tests/test_logger.cpp', 'src/status_logger.cpp', 'src/range_bank.cpp']),
+        ('logger', ['tests/test_logger.cpp', 'src/status_logger.cpp', 'src/yaw_tracker.cpp', 'src/range_bank.cpp']),
         ('capture', ['tests/test_capture.cpp', 'src/sonar_runtime.cpp',
                      'src/sonar_sweep.cpp', 'src/range_bank.cpp']),
         ('autonomy', ['tests/test_autonomy.cpp', 'src/boot_drive.cpp', 'src/range_bank.cpp']),
@@ -24,10 +24,10 @@ with tempfile.TemporaryDirectory(prefix='.host-tests-', dir=root) as temp:
         ('reverse', ['tests/test_reverse.cpp', 'src/boot_drive.cpp', 'src/range_bank.cpp']),
         ('obstacles', ['tests/test_obstacles.cpp', 'src/boot_drive.cpp', 'src/range_bank.cpp']),
         ('boot', ['tests/test_boot.cpp', 'src/boot_drive.cpp', 'src/range_bank.cpp']),
-        ('startup_runtime', ['tests/test_startup_runtime.cpp', 'src/main.cpp',
+        ('startup_runtime', ['tests/test_startup_runtime.cpp', 'src/main.cpp', 'src/imu_runtime.cpp', 'tests/wire_mock.cpp',
                              'src/boot_drive.cpp', 'src/safety_runtime.cpp',
                              'src/range_bank.cpp', 'src/sonar_sweep.cpp',
-                             'src/sonar_runtime.cpp', 'src/status_logger.cpp']),
+                             'src/sonar_runtime.cpp', 'src/status_logger.cpp', 'src/yaw_tracker.cpp']),
     ]:
         binary = str(Path(temp) / (name + '.exe'))
         subprocess.run(flags + sources + ['-o', binary], cwd=root, check=True)

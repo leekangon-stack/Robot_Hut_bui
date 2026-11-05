@@ -140,18 +140,14 @@ int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "autonomy") == 0) {
     for (bool right : {false, true}) {
       echoWidths.fill(2900);
-      echoWidths[1] = 1450;  //25cm: backup before pivot, not a25cm immediate release
+      echoWidths[1] = 1450;  //25cm: > 18cm with an open side, so pivot at once without a backup
       echoWidths[right ? 0 : 2] = 1160;
       const auto before = states.size();
       const int turn = right ? 9 : 6;
       for (int n = 0; n < 2000 && states.back().mask != turn; ++n) runFor(1000);
       check(states.back().mask == turn, "autonomy reaches selected pivot");
-      bool backed = false;
-      for (size_t i = before; i < states.size(); ++i) {
-        backed = backed || states[i].mask == 10;
-        if (states[i].mask == turn) check(backed, "physical backup precedes pivot");
-      }
-      check(backed, "autonomy sequence contains reverse motor GPIO");
+      for (size_t i = before; i < states.size(); ++i)
+        check(states[i].mask != 10, "an obstacle above 18cm is avoided by turning, without backing up");
       echoWidths.fill(2900);
       runFor(3500000);
       check(states.back().mask == 5, "autonomy continues forward and renews budgets");
@@ -167,7 +163,9 @@ int main(int argc, char** argv) {
     runFor(15000000);
     unsigned backups = 0;
     for (size_t i = beforeTrap; i < states.size(); ++i) backups += states[i].mask == 10;
-    check(backups == 2 && states.back().mask == 0, "trap caps total unobserved reverse pulses");
+    // The two budgeted backups happen first; afterwards blind reversing returns at most once per
+    // refill period instead of ending in a permanent hold.
+    check(backups >= 3 && backups <= 4, "trap: blind backups are rate limited, never exhausted for good");
     echoWidths.fill(2900);
     runFor(4000000);
     check(states.back().mask == 5, "path wait exits automatically when space becomes clear");
@@ -243,21 +241,29 @@ int main(int argc, char** argv) {
     for (int n = 0; n < 220 && states.back().mask != 0; ++n) runFor(1000);
     check(states.back().mask == 0, "side danger stops all GPIO outputs despite blocked Serial");
     const auto stopped = states.size();
-    runFor(500000);
+    runFor(150000);
     check(states.size() == stopped && states.back().mask == 0,
-          "continuous near side echoes cannot restart pivot or reverse");
+          "side lock brakes for the full settle interval before any escape");
     echoWidths[side] = 928;  //16cm: above stop threshold but below release threshold
-    runFor(300000);
-    check(states.size() == stopped, "side GPIO hysteresis prevents restart at16cm");
+    runFor(2500000);
+    // Inside the lock only an escape (pivot AWAY from the blocked side, or a backup) may move.
+    const int away = side == 0 ? 9 : 6;
+    bool escaped = false;
+    for (size_t i = stopped; i < states.size(); ++i) {
+      check(states[i].mask == 0 || states[i].mask == 10 || states[i].mask == away,
+            "side lock never drives forward or pivots toward the blocked side");
+      escaped = escaped || states[i].mask != 0;
+    }
+    check(escaped, "side lock: the robot starts an escape by itself instead of standing still");
     if (ir) { levels[16] = HIGH; runFor(1000); levels[16] = LOW; }
     echoWidths.fill(5800);
     serialRoom = 64;
-    runFor(1600000);
+    runFor(5000000);
     check(output.find("SIDE_BLOCKED") != std::string::npos,
           "side stop is visible in log after Serial unblocks");
     check(states.back().mask == (ir ? 0 : 5),
           "side release reassesses fresh clear path while preserving IR fault");
-    std::puts("PASS: side stop and hysteresis at main/IRQ/GPIO boundary with blocked Serial");
+    std::puts("PASS: side stop, brake and escape at main/IRQ/GPIO boundary with blocked Serial");
     return 0;
   }
   if (argc > 1 && (std::strcmp(argv[1], "reverse") == 0 ||
