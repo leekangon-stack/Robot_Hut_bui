@@ -4,6 +4,9 @@
 #include "status_logger.hpp"
 #include "boot_drive.hpp"
 #include "imu_runtime.hpp"
+#include "robot_mode.hpp"
+#include "turn_test.hpp"
+#include "zigzag.hpp"
 
 namespace {
 robot::SafetyRuntime safety;
@@ -11,7 +14,15 @@ robot::RangeBank ranges(true);
 robot::SonarRuntime sonar(ranges);
 robot::StatusLogger logger;
 robot::BootDrive drive(ranges);
+#if ROBOT_ZIGZAG_MODE && !ROBOT_TURN_TEST_MODE
+robot::ZigzagDrive zig(ranges, drive);
+int zzPhase = -1, zzStep = -1;
+#endif
 robot::ImuRuntime imu;
+#if ROBOT_TURN_TEST_MODE
+robot::TurnTest turnTest;
+uint32_t traceMs = 0;
+#endif
 
 // Real output level of motor pins GPIO4..7 (bit0 = GPIO4), for diagnostics only.
 uint8_t motorPins() {
@@ -20,18 +31,83 @@ uint8_t motorPins() {
     if (digitalRead(4 + i) == HIGH) mask |= static_cast<uint8_t>(1u << i);
   return mask;
 }
+
+#if ROBOT_TURN_TEST_MODE
+// TURN TEST mode (robot_mode.hpp): pivot-only measurement, same safety path to the motors.
+void turnTestLoop() {
+  const auto ir = safety.observeIr();
+  sonar.poll();
+  imu.poll(micros());
+  const uint32_t issuedUs = micros();
+  const bool fault = ir.reason == robot::StopReason::ControlTimeout ||
+                     ir.reason == robot::StopReason::NoFloorOrIrSignalLost;
+  const auto request = turnTest.tick(issuedUs, imu.ready(), imu.yawDeg(),
+                                     imu.tracker().rateDps(), fault);
+  const auto decision = safety.tick(request.motion, request.reason, issuedUs,
+                                    turnTest.bounded(), turnTest.deadlineUs());
+  if (decision.reason == robot::StopReason::NoFloorOrIrSignalLost ||
+      decision.reason == robot::StopReason::ControlTimeout) {
+    turnTest.tick(micros(), imu.ready(), imu.yawDeg(), 0, true);
+  }
+  char line[200];
+  robot::TurnResult result;
+  if (turnTest.takeResult(result)) {
+    robot::formatTurnResult(line, sizeof line, result);
+    Serial.print(line);
+  }
+  if (turnTest.takeSummary()) {
+    robot::formatTurnSummary(line, sizeof line, true, turnTest.left());
+    Serial.print(line);
+    robot::formatTurnSummary(line, sizeof line, false, turnTest.right());
+    Serial.print(line);
+    Serial.printf("TURNTEST_END state=%s base=%.1f yaw=%.1f\n",
+                  robot::turnTestStateName(turnTest.state()),
+                  static_cast<double>(turnTest.baseDeg()), static_cast<double>(imu.yawDeg()));
+  }
+  // Trace: every 50 ms while turning (to see the coast), otherwise every 500 ms.
+  const uint32_t nowMs = millis();
+  const uint32_t period = turnTest.state() == robot::TurnTestState::Turning ? 50u : 500u;
+  if (nowMs - traceMs >= period) {
+    traceMs = nowMs;
+    const uint8_t pins = motorPins();
+    char yaw[16];
+    if (imu.ready()) snprintf(yaw, sizeof yaw, "%.1f", static_cast<double>(imu.yawDeg()));
+    else snprintf(yaw, sizeof yaw, "?%s", robot::imuStatusName(imu.status()));
+    Serial.printf("TT t=%lu state=%s yaw=%s target=%.1f rate=%.0f PINS=%u%u%u%u IR=%d\n",
+                  static_cast<unsigned long>(nowMs), robot::turnTestStateName(turnTest.state()),
+                  yaw, static_cast<double>(turnTest.turn().targetDeg()),
+                  static_cast<double>(imu.tracker().rateDps()),
+                  pins & 1u, (pins >> 1) & 1u, (pins >> 2) & 1u, (pins >> 3) & 1u,
+                  digitalRead(16) == HIGH ? 1 : 0);
+  }
+}
+#endif
 }  // namespace
 
 void setup() {
   // Stop motor outputs before starting diagnostics. No serial commands.
   safety.begin();
   drive.begin(micros());
+#if ROBOT_ZIGZAG_MODE && !ROBOT_TURN_TEST_MODE
+  zig.begin(micros());
+#endif
   Serial.begin(115200);
   sonar.begin();
   imu.begin(micros());  // calibrates inside the 5 s boot hold; a missing MPU never stops the robot
+#if ROBOT_TURN_TEST_MODE
+  turnTest.begin(micros(), ROBOT_TURN_TEST_SAME_DIR ? robot::TurnPattern::SameDirection
+                                                    : robot::TurnPattern::Alternate);
+  Serial.printf("MODE=TURN_TEST PATTERN=%s: pivot only, 10x LEFT 90 / 10x RIGHT 90, no obstacle"
+                " avoidance. Set ROBOT_TURN_TEST_MODE to 0 in include/robot_mode.hpp for normal"
+                " driving.\n", robot::turnPatternName(turnTest.pattern()));
+#endif
 }
 
 void loop() {
+#if ROBOT_TURN_TEST_MODE
+  turnTestLoop();
+  return;
+#endif
   // Observe IR without repeatedly pulsing running motors off/on.
   const auto ir = safety.observeIr();
   sonar.poll();
@@ -39,6 +115,40 @@ void loop() {
   const uint32_t issuedUs = micros();
   const bool controlFault = ir.reason == robot::StopReason::ControlTimeout;
   const bool floorFault = ir.reason == robot::StopReason::NoFloorOrIrSignalLost;
+#if ROBOT_ZIGZAG_MODE && !ROBOT_TURN_TEST_MODE
+  const float yaw = imu.yawDeg();
+  const float rate = imu.tracker().rateDps();
+  const auto request = controlFault ? ir : zig.tick(floorFault, issuedUs, imu.ready(), yaw, rate);
+  const auto decision = safety.tick(request.motion, request.reason, issuedUs,
+                                   zig.motionBounded(), zig.motionDeadlineUs());
+  // Catch an IR fault first sampled by the final motor-output guard too.
+  if (decision.reason == robot::StopReason::NoFloorOrIrSignalLost) {
+    zig.tick(true, micros(), imu.ready(), yaw, rate);
+  }
+  logger.poll(ranges, decision, digitalRead(16) == HIGH, micros(),
+              decision.reason == robot::StopReason::ControlTimeout ? robot::DrivePhase::FaultHeld : zig.drivePhase(),
+              zig.turnDirection(), zig.turnSegments(), motorPins(), imu.report());
+  // One ZZ line per zigzag state change: lane / turn / shift / hand-over.
+  if (static_cast<int>(zig.phase()) != zzPhase || static_cast<int>(zig.step()) != zzStep) {
+    char line[190];
+    const int n = snprintf(line, sizeof line,
+                           "ZZ t=%lu phase=%s next=%s lane=%u heading=%.1f sweep=%.1f yaw=%.1f "
+                           "realign=%u flips=%u trouble=%u fallback=%u%s%s\n",
+                           static_cast<unsigned long>(millis()), robot::zigPhaseName(zig.phase()),
+                           robot::zigStepName(zig.step()), static_cast<unsigned>(zig.lanes()),
+                           static_cast<double>(zig.laneHeadingDeg()),
+                           static_cast<double>(zig.sweepHeadingDeg()), static_cast<double>(yaw),
+                           static_cast<unsigned>(zig.realigns()), static_cast<unsigned>(zig.flips()),
+                           static_cast<unsigned>(zig.turnTroubles()),
+                           static_cast<unsigned>(zig.fallbacks()),
+                           zig.lastHandOver()[0] ? " why=" : "", zig.lastHandOver());
+    // Sent whole by the status logger (never blocks, never mixed into another line).
+    if (n > 0 && logger.note(line)) {
+      zzPhase = static_cast<int>(zig.phase());
+      zzStep = static_cast<int>(zig.step());
+    }
+  }
+#else
   const auto request = controlFault ? ir : drive.tick(floorFault, issuedUs);
   const auto decision = safety.tick(request.motion, request.reason, issuedUs,
                                    drive.motionBounded(), drive.motionDeadlineUs());
@@ -49,4 +159,5 @@ void loop() {
   logger.poll(ranges, decision, digitalRead(16) == HIGH, micros(),
               decision.reason == robot::StopReason::ControlTimeout ? robot::DrivePhase::FaultHeld : drive.phase(),
               drive.turnDirection(), drive.turnSegments(), motorPins(), imu.report());
+#endif
 }

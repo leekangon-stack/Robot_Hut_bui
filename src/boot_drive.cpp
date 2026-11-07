@@ -14,6 +14,21 @@ constexpr uint8_t kEscapeReverse = 2;
 void BootDrive::begin(uint32_t nowUs) {
   if (!initialized_) { bootUs_ = nowUs; initialized_ = true; }
 }
+void BootDrive::resume(uint32_t nowUs) {
+  if (!initialized_) begin(nowUs);
+  escaping_ = false;
+  sideBlocked_ = false;
+  sensorRetryPending_ = false;
+  lastEscape_ = 0;
+  turnSegments_ = 0;
+  sensorAbortedTurns_ = 0;
+  reverseSegments_ = 0;
+  turnsSinceBackup_ = 0;
+  turnRequired_ = true;
+  if (heldReason_ != StopReason::None || !bootFinished_) return;
+  ranges_.decide(Motion::Stop, nowUs);
+  settle(nowUs);
+}
 Decision BootDrive::settle(uint32_t nowUs) {
   settledForEscape_ = true;
   settlingUs_ = nowUs;

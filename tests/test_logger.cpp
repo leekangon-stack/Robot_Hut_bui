@@ -128,5 +128,23 @@ int main() {
                  DrivePhase::SideBlocked, Motion::TurnRight, 255, 0x0f, failed);
   check(output.find("PINS=1111 YAW=?CAL_FAIL\n") != std::string::npos,
         "the longest log line is not truncated");
+    {  // ZZ notes: sent whole, between status lines, never interleaved; queue of 4
+    output.clear();
+    room = 64;
+    RangeBank nb;
+    StatusLogger nl;
+    const Decision nd{Motion::Stop, StopReason::RangeInitializing};
+    check(nl.note("ZZ t=1 phase=LANE\n") && nl.note("ZZ t=2 phase=TURN\n"), "notes accepted");
+    check(nl.note("ZZ 3\n") && nl.note("ZZ 4\n") && !nl.note("ZZ 5\n"), "note queue holds 4");
+    for (uint32_t t = 0; t < 2000000u; t += 1000u) nl.poll(nb, nd, false, t);
+    check(output.find("ZZ t=1 phase=LANE\nZZ t=2 phase=TURN\nZZ 3\nZZ 4\n") != std::string::npos,
+          "notes printed whole and in order");
+    room = 0;
+    check(nl.note("ZZ blocked\n"), "note accepted while port is full");
+    for (uint32_t t = 2000000u; t < 2100000u; t += 1000u) nl.poll(nb, nd, false, t);
+    room = 64;
+    for (uint32_t t = 2100000u; t < 3000000u; t += 1000u) nl.poll(nb, nd, false, t);
+    check(output.find("ZZ blocked\n") != std::string::npos, "note sent once the port drains");
+  }
   std::puts("PASS: M5 bounded nonblocking events and snapshots");
 }

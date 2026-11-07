@@ -117,7 +117,11 @@ void StatusLogger::poll(const RangeBank& bank, Decision decision, bool irHigh,
   if (sent_ == length_) {
     length_ = sent_ = 0;
     pending_[0] = '\0';
-    if (count_ > 0) {
+    if (noteCount_ > 0) {
+      std::snprintf(pending_, sizeof(pending_), "%s", notes_[noteHead_]);
+      noteHead_ = static_cast<uint8_t>((noteHead_ + 1) % 4);
+      --noteCount_;
+    } else if (count_ > 0) {
       const Event event = events_[head_];
       head_ = (head_ + 1) % 8;
       --count_;
@@ -166,5 +170,11 @@ void StatusLogger::poll(const RangeBank& bank, Decision decision, bool irHigh,
   if (chunk > 32) chunk = 32;
   if (chunk > static_cast<size_t>(room)) chunk = static_cast<size_t>(room);
   sent_ += Serial.write(reinterpret_cast<const uint8_t*>(pending_ + sent_), chunk);
+}
+bool StatusLogger::note(const char* text) {
+  if (noteCount_ >= 4) return false;
+  std::snprintf(notes_[(noteHead_ + noteCount_) % 4], sizeof(notes_[0]), "%s", text);
+  ++noteCount_;
+  return true;
 }
 }  // namespace robot

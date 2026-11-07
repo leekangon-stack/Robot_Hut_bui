@@ -42,6 +42,10 @@ class BootDrive {
       : ranges_(ranges), enableReverse_(enableReverse) {}
   void begin(uint32_t nowUs);
   Decision tick(bool irFault, uint32_t nowUs);
+  // Hand-over from another planner (zigzag): stop, settle, take a fresh sweep, then avoid as
+  // usual. Budgets start fresh and the first move is a pivot (never straight back into the
+  // obstacle that caused the hand-over). Does not clear a held IR fault.
+  void resume(uint32_t nowUs);
   bool motionBounded() const {
     return escaping_ || phase_ == DrivePhase::Reversing ||
            phase_ == DrivePhase::TurningLeft || phase_ == DrivePhase::TurningRight;

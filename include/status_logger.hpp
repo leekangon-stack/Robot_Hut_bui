@@ -13,6 +13,9 @@ class StatusLogger {
             DrivePhase phase = DrivePhase::SensorOnly,
             Motion direction = Motion::Stop, uint8_t segments = 0,
             uint8_t pins = 0, ImuReport imu = ImuReport());
+  // Queue one complete text line (e.g. a ZZ zigzag line). It is sent whole, between the
+  // status lines, never mixed into one. Returns false if the small queue is full (try again).
+  bool note(const char* text);
  private:
   struct Event {
     RangeHealth health; StopReason reason; uint32_t atUs;
@@ -41,6 +44,8 @@ class StatusLogger {
   uint32_t snapshotUs_ = 0;
   char pending_[320]{};
   std::size_t length_ = 0, sent_ = 0;
+  char notes_[4][192]{};
+  uint8_t noteHead_ = 0, noteCount_ = 0;
 };
 const char* stopReasonName(StopReason reason);
 }  // namespace robot
