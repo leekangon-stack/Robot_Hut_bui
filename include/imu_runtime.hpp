@@ -11,6 +11,11 @@ constexpr uint32_t kImuPeriodUs = 5000UL;
 // Calibration runs inside the 5 s boot hold, while the motors are certainly stopped.
 constexpr uint32_t kImuSettleUs = 500000UL;
 constexpr uint32_t kImuCalibrateUs = 3000000UL;
+// A rejected calibration (gyro not quiet, e.g. the robot was touched; log 2026-11-07:
+// YAW=?CAL_FAIL at boot left the zigzag in reactive mode for the whole run) is retried with
+// the same settle + calibrate time. CalibrationFailed only after this many attempts
+// (3 x 3.5 s: the robot waits at most ~10.5 s standing still).
+constexpr uint8_t kImuMaxCalAttempts = 3;
 // This many failed reads in a row mean the sensor is gone (about 100 ms).
 constexpr uint8_t kImuMaxFailures = 20;
 
@@ -30,6 +35,8 @@ class ImuRuntime {
     return r;
   }
   uint8_t whoAmI() const { return whoAmI_; }
+  // 1..kImuMaxCalAttempts: the calibration attempt running (or the last one).
+  uint8_t calibrationAttempt() const { return calAttempt_; }
   const YawTracker& tracker() const { return tracker_; }
  private:
   YawTracker tracker_;
@@ -38,5 +45,6 @@ class ImuRuntime {
   uint32_t lastReadUs_ = 0;
   uint8_t failures_ = 0;
   uint8_t whoAmI_ = 0;
+  uint8_t calAttempt_ = 0;
 };
 }  // namespace robot

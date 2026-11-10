@@ -11,6 +11,8 @@ groups = [
              'tests/wire_mock.cpp']),
     ('turn', ['tests/test_turn.cpp', 'src/turn_controller.cpp', 'src/turn_test.cpp',
               'src/yaw_tracker.cpp']),
+    ('zigzag', ['tests/test_zigzag.cpp', 'src/zigzag.cpp', 'src/boot_drive.cpp',
+                'src/range_bank.cpp', 'src/turn_controller.cpp', 'src/yaw_tracker.cpp']),
     ('zigzag_sim', ['tests/test_zigzag_sim.cpp', 'src/zigzag.cpp', 'src/boot_drive.cpp',
                     'src/range_bank.cpp', 'src/turn_controller.cpp', 'src/yaw_tracker.cpp']),
 ]

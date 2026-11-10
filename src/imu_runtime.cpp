@@ -33,6 +33,7 @@ void ImuRuntime::begin(uint32_t nowUs) {
   beginUs_ = nowUs;
   lastReadUs_ = nowUs;
   failures_ = 0;
+  calAttempt_ = 0;
   status_ = ImuStatus::Missing;
   if (!Wire.begin(kImuSda, kImuScl, 400000u)) return;
   // The default I2C timeout is 50 ms, as long as the CONTROL_TIMEOUT limit. Keep it far below
@@ -45,6 +46,7 @@ void ImuRuntime::begin(uint32_t nowUs) {
   if (!writeRegister(kRegPwrMgmt1, 0x01) || !writeRegister(kRegSmplrtDiv, 0x00) ||
       !writeRegister(kRegConfig, 0x04) || !writeRegister(kRegGyroConfig, 0x08)) return;
   tracker_.beginCalibration();
+  calAttempt_ = 1;
   status_ = ImuStatus::Calibrating;
 }
 
@@ -66,8 +68,17 @@ void ImuRuntime::poll(uint32_t nowUs) {
       tracker_.addCalibrationSample(raw);
       return;
     }
-    status_ = tracker_.finishCalibration() ? ImuStatus::Ready : ImuStatus::CalibrationFailed;
-    if (status_ != ImuStatus::Ready) return;
+    if (!tracker_.finishCalibration()) {
+      if (calAttempt_ < kImuMaxCalAttempts) {  // try again: settle + calibrate from now
+        ++calAttempt_;
+        beginUs_ = nowUs;
+        tracker_.beginCalibration();
+      } else {
+        status_ = ImuStatus::CalibrationFailed;
+      }
+      return;
+    }
+    status_ = ImuStatus::Ready;
   }
   tracker_.update(raw, nowUs);
 }

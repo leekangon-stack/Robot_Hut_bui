@@ -3,6 +3,7 @@
 #include "boot_drive.hpp"
 #include "range_bank.hpp"
 #include "turn_controller.hpp"
+#include "yaw_tracker.hpp"
 
 namespace robot {
 // Zigzag (boustrophedon) coverage with the MPU6050 and the three sonars.
@@ -12,10 +13,13 @@ namespace robot {
 //             turn to the next lane heading (H0+180), drive back; then the same with H0 ...
 //   All turns aim at ABSOLUTE headings (H0, H0+180, S), so turn errors do not add up.
 //   If S is blocked (far wall reached) the sweep direction flips once (S += 180).
+//   The second flip in one region (or the first one when lane 1 started against the wall on
+//   the far side of the sweep) means the region is swept: phase DONE, motors stopped until reset.
 //   If both sweep directions are blocked, a turn fails, a lane start keeps being blocked or
 //   the robot is boxed in, it hands over to the reactive BootDrive (autonomy-v4) until it has
 //   driven forward freely again, then restarts the lanes on the nearest grid heading.
-//   Without a working MPU6050 it stays in reactive mode.
+//   While the MPU6050 (re)calibrates the robot stands still in BOOT; without a working MPU6050
+//   it stays in reactive mode.
 // Safety is unchanged: every motion goes through RangeBank::decide and the SafetyRuntime;
 // IR fault holds until reset.
 
@@ -42,12 +46,22 @@ constexpr float kZzTurnAbortCm = 3.0f;      // any echo this close during a pivo
 // Diagonal reading for a 13 cm side gap: (13 + 1.5) / sin 45 = 20.5 cm.
 constexpr float kZzPivotSideCm = 21.0f;
 constexpr float kZzSideMemoryFrontCm = 40.0f;
+// Side memory = the smallest diagonal reading of each side over the last ~60 cm of the lane,
+// counted in time the motors actually drive FORWARD (standing / pivoting does not age it):
+// 60 cm / 34 cm/s (measured 2026-11-06) = 1.8 s, kept in 6 buckets of 0.3 s (~10 cm).
+// It is NOT cleared by a realign stop or a sensor recovery inside the lane (log 2026-11-07: a
+// realign at front ~33 cm wiped it, the right wall at 16 cm was forgotten and the robot pivoted
+// right into it, down to 2..7 cm); only a new lane (after the shift / a hand-over / boot) clears it.
+constexpr float kZzSideMemoryCm = 60.0f;
+constexpr uint32_t kZzSideMemoryUs = 1800000UL;
+constexpr uint8_t kZzSideBuckets = 6;
+constexpr uint32_t kZzSideBucketUs = kZzSideMemoryUs / kZzSideBuckets;
+constexpr uint32_t kZzMaxForwardStepUs = 50000UL;  // one loop gap counted at most this much
 // Before any pivot: the diagonal sonar on the turning side must read at least this now
 // (an object right at that front corner would be swept by it). During the pivot that sonar
 // reading this little stops the turn.
 constexpr float kZzPivotNowCm = 15.0f;
 constexpr float kZzPivotAbortCm = 10.0f;
-constexpr uint32_t kZzSideMemoryUs = 1000000UL;  // two buckets -> last 1..2 s of the lane
 // Sideways shift between lanes. Assumes ~30 cm/s forward -> ~21 cm (MUST be calibrated:
 // lane spacing should be a bit less than the cleaning width).
 constexpr uint32_t kZzShiftUs = 700000UL;
@@ -55,25 +69,34 @@ constexpr uint32_t kZzSettleUs = 200000UL;
 constexpr uint32_t kZzReverseUs = 200000UL;
 constexpr uint8_t kZzMaxReverses = 2;       // per lane end
 constexpr uint8_t kZzMaxBlockedStarts = 3;  // consecutive lane starts blocked at once
-// Heading hold while driving a lane: stop and re-aim when yaw is this far off the lane, and
-// aim past the lane heading by half the error (the robot veers right ~1 deg/s), max 3 deg.
-constexpr float kZzRealignDeg = 4.0f;
-constexpr float kZzRealignOverDeg = 3.0f;
+// Heading hold while driving a lane: stop and re-aim exactly at the lane heading when yaw is
+// this far off. Was 4 deg with an aim 3 deg past the lane: logs (2026-11-07) show one short
+// pivot pulse turns the robot 7..8 deg, so 4 deg (and the overshoot) made it correct back and
+// forth. 8 deg, no overshoot.
+constexpr float kZzRealignDeg = 8.0f;
+// Before a lane / shift starts the robot must already face its heading within this (+ the turn
+// tolerance), otherwise it turns first (unchanged from v3).
+constexpr float kZzAimDeg = 4.0f;
 // Hand-over to reactive mode: at least this long, then until it drove forward this long.
 constexpr uint32_t kZzFallbackMinUs = 3000000UL;
 constexpr uint32_t kZzFallbackForwardUs = 1500000UL;
 // ...or at the latest after this long (the reactive mode can shuffle in a narrow passage).
 constexpr uint32_t kZzFallbackMaxUs = 20000000UL;
 // Second flip of the sweep direction in one region = the region between two obstacles/walls
-// is done (sweeping back would only re-clean it): wander reactively at least this long to
-// reach another region, then start new lanes there.
+// is done (sweeping back would only re-clean it). In the first regions: wander reactively at
+// least kZzExploreUs to reach another region, then start new lanes there. From region
+// kZzDoneRegions on (or when lane 1 started at the edge): phase DONE, stopped until reset.
+// Why 3 (2026-11-10, 2D sim, 10 min): DONE already in region 1 stopped the furnished room after
+// 58 s at 16.8 % (v3 explored on: 47.5 %; reactive only: 29.3 %) - a sofa corner made the first
+// region tiny; the empty rooms are hardly affected.
 constexpr uint8_t kZzFlipsPerRegion = 2;
+constexpr uint16_t kZzDoneRegions = 3;
 constexpr uint32_t kZzExploreUs = 12000000UL;
 constexpr uint32_t kZzBootHoldUs = 5000000UL;
 constexpr uint32_t kZzSensorRetryUs = 1000000UL;
 
 enum class ZigPhase { Boot, Settle, Lane, Reverse, Turn, Shift, Recover, Fallback,
-                      ReactiveOnly, FaultHeld };
+                      ReactiveOnly, FaultHeld, Done };
 // What the robot decides after the next settle / turn.
 enum class ZigStep { LaneStart, EndAssess, ShiftAssess, AfterShift };
 const char* zigPhaseName(ZigPhase phase);
@@ -83,7 +106,9 @@ class ZigzagDrive {
  public:
   ZigzagDrive(RangeBank& ranges, BootDrive& fallback) : ranges_(ranges), fallback_(fallback) {}
   void begin(uint32_t nowUs);
-  Decision tick(bool irFault, uint32_t nowUs, bool imuOk, float yawDeg, float rateDps);
+  // imu: ImuStatus::Ready = yaw usable; Calibrating = wait in BOOT (standing still);
+  // anything else = no MPU (reactive mode).
+  Decision tick(bool irFault, uint32_t nowUs, ImuStatus imu, float yawDeg, float rateDps);
 
   ZigPhase phase() const { return phase_; }
   ZigStep step() const { return step_; }
@@ -104,6 +129,8 @@ class ZigzagDrive {
   uint16_t regions() const { return regions_; }
   uint16_t turnTroubles() const { return turnTroubles_; }
   const char* lastHandOver() const { return handOverWhy_; }
+  bool startedAtEdge() const { return startedAtEdge_; }
+  float sideMemory(bool left) const;
   const TurnController& turn() const { return turn_; }
 
  private:
@@ -112,15 +139,17 @@ class ZigzagDrive {
   Decision startTurn(float target, ZigStep next, float yaw, float rate, uint32_t nowUs);
   Decision startMotion(Motion m, uint32_t nowUs);
   Decision handOver(const char* why, uint32_t nowUs, uint32_t minUs = kZzFallbackMinUs);
+  Decision finish(const char* why);  // swept: DONE
+  Decision regionDone(uint32_t nowUs);  // explore to the next region, or DONE
   // A pivot that stalled or got too close: back off / try the other sweep side before
   // giving up to the reactive mode.
   Decision turnTrouble(const char* why, uint32_t nowUs);
   Decision backOff(ZigStep next, uint32_t nowUs);
   bool flipSweep();  // false: region done
   bool sweepAfter(uint32_t us) const;
-  void rememberSides(float l, float c, float r, uint32_t nowUs);
-  void forgetSides(uint32_t nowUs);
-  float sideMemory(bool left) const;
+  void rememberSides(float l, float c, float r);
+  void ageSides(bool forward, uint32_t nowUs);  // forward driving time moves the window
+  void forgetSides();
   Decision stop(StopReason reason) const { return {Motion::Stop, reason}; }
 
   RangeBank& ranges_;
@@ -141,8 +170,11 @@ class ZigzagDrive {
   uint32_t bootUs_ = 0, settleUs_ = 0, motionUs_ = 0, fallbackUs_ = 0, forwardSinceUs_ = 0,
            recoverUs_ = 0;
   bool fallbackForward_ = false;
-  float sideCur_[2] = {200, 200}, sidePrev_[2] = {200, 200};  // [0] left, [1] right
-  uint32_t sideBucketUs_ = 0;
+  float side_[kZzSideBuckets][2] = {};  // [bucket][0 left, 1 right]; side_[0] = newest
+  uint32_t sideForwardUs_ = 0;          // forward time in the newest bucket
+  uint32_t laneTickUs_ = 0;
+  bool laneForward_ = false;            // last LANE decision really drove forward
+  bool startedAtEdge_ = false;
   uint16_t pivotBlocked_ = 0;
   uint8_t flipsInRegion_ = 0;
   uint32_t fallbackMinUs_ = kZzFallbackMinUs;

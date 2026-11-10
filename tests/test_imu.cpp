@@ -94,12 +94,38 @@ int main() {
     s.run(1000000, 90.0f);
     check(near(s.imu.yawDeg(), 90.0f, 1.0f), "turn measured across rollover");
   }
-  {  // Moving during calibration: refuse to trust the yaw.
+  {  // Moving during every calibration: retried, then refuse to trust the yaw after 3 attempts.
     Sim s;
     s.amplitude = 3000;
+    check(s.imu.calibrationAttempt() == 1, "first calibration attempt");
     s.run(4500000);
-    check(s.imu.status() == ImuStatus::CalibrationFailed && !s.imu.ready(), "noisy calibration rejected");
+    check(s.imu.status() == ImuStatus::Calibrating && s.imu.calibrationAttempt() == 2,
+          "noisy first calibration rejected and retried");
+    s.run(4500000);  // 9 s
+    check(s.imu.status() == ImuStatus::Calibrating && s.imu.calibrationAttempt() == 3,
+          "second failure: third attempt still calibrating at 9 s");
+    check(!s.imu.ready() && s.imu.report().yawDeg == 0, "no yaw while recalibrating");
+    s.run(2000000);  // 11 s
+    check(s.imu.status() == ImuStatus::CalibrationFailed && !s.imu.ready() &&
+          s.imu.calibrationAttempt() == kImuMaxCalAttempts, "noisy calibration rejected after 3 attempts");
     check(s.imu.report().yawDeg == 0, "no yaw reported after a failed calibration");
+    s.amplitude = 3;
+    s.run(5000000);
+    check(s.imu.status() == ImuStatus::CalibrationFailed, "CalibrationFailed stays until reset");
+  }
+  {  // Bumped during the first calibration only: the retry succeeds.
+    Sim s;
+    s.amplitude = 3000;
+    s.run(3600000);  // first attempt ends noisy at 3.5 s
+    check(s.imu.status() == ImuStatus::Calibrating && s.imu.calibrationAttempt() == 2, "retrying");
+    s.amplitude = 3;
+    s.run(3000000);  // 6.6 s: second attempt still running (ends ~7.0 s)
+    check(s.imu.status() == ImuStatus::Calibrating, "second attempt takes the full settle + calibrate time");
+    s.run(600000);
+    check(s.imu.ready() && s.imu.calibrationAttempt() == 2, "ready after the second attempt");
+    check(near(s.imu.tracker().biasDps(), 300 / kGyroLsbPerDps, 0.05f), "offset from the quiet attempt");
+    s.run(1000000, 90.0f);
+    check(near(s.imu.yawDeg(), 90.0f, 1.0f), "turn measured after a recalibration");
   }
   {  // Sensor disappears.
     Sim s;

@@ -1,5 +1,4 @@
 #include "zigzag.hpp"
-#include "yaw_tracker.hpp"
 #include <cmath>
 
 namespace robot {
@@ -19,6 +18,7 @@ const char* zigPhaseName(ZigPhase phase) {
     case ZigPhase::Fallback: return "FALLBACK";
     case ZigPhase::ReactiveOnly: return "REACTIVE_ONLY";
     case ZigPhase::FaultHeld: return "FAULT_HELD";
+    case ZigPhase::Done: return "DONE";
   }
   return "UNKNOWN";
 }
@@ -36,6 +36,7 @@ void ZigzagDrive::begin(uint32_t nowUs) {
   if (initialized_) return;
   initialized_ = true;
   bootUs_ = nowUs;
+  forgetSides();
   fallback_.begin(nowUs);
 }
 
@@ -72,6 +73,7 @@ DrivePhase ZigzagDrive::drivePhase() const {
       return turn_.direction() > 0 ? DrivePhase::TurningLeft : DrivePhase::TurningRight;
     case ZigPhase::Recover: return DrivePhase::Recovering;
     case ZigPhase::FaultHeld: return DrivePhase::FaultHeld;
+    case ZigPhase::Done: return DrivePhase::WaitForPath;
     case ZigPhase::Fallback:
     case ZigPhase::ReactiveOnly: return fallback_.phase();
   }
@@ -96,24 +98,39 @@ bool ZigzagDrive::sweepAfter(uint32_t us) const {
   return true;
 }
 
-void ZigzagDrive::forgetSides(uint32_t nowUs) {
-  for (int i = 0; i < 2; ++i) sideCur_[i] = sidePrev_[i] = 200;
-  sideBucketUs_ = nowUs;
+void ZigzagDrive::forgetSides() {
+  for (auto& b : side_) b[0] = b[1] = 200;
+  sideForwardUs_ = 0;
 }
 
-void ZigzagDrive::rememberSides(float l, float c, float r, uint32_t nowUs) {
-  if (nowUs - sideBucketUs_ >= kZzSideMemoryUs) {
-    for (int i = 0; i < 2; ++i) { sidePrev_[i] = sideCur_[i]; sideCur_[i] = 200; }
-    sideBucketUs_ = nowUs;
+void ZigzagDrive::ageSides(bool forward, uint32_t nowUs) {
+  uint32_t dt = nowUs - laneTickUs_;
+  laneTickUs_ = nowUs;
+  if (!forward) return;  // standing / pivoting does not move the window
+  if (dt > kZzMaxForwardStepUs) dt = kZzMaxForwardStepUs;
+  sideForwardUs_ += dt;
+  while (sideForwardUs_ >= kZzSideBucketUs) {  // newest bucket full: shift, drop the oldest
+    sideForwardUs_ -= kZzSideBucketUs;
+    for (uint8_t i = kZzSideBuckets - 1; i > 0; --i) {
+      side_[i][0] = side_[i - 1][0];
+      side_[i][1] = side_[i - 1][1];
+    }
+    side_[0][0] = side_[0][1] = 200;
   }
+}
+
+void ZigzagDrive::rememberSides(float l, float c, float r) {
   if (c <= kZzSideMemoryFrontCm) return;  // diagonal sonars may be seeing the end wall
-  if (l < sideCur_[0]) sideCur_[0] = l;
-  if (r < sideCur_[1]) sideCur_[1] = r;
+  if (l < side_[0][0]) side_[0][0] = l;
+  if (r < side_[0][1]) side_[0][1] = r;
 }
 
 float ZigzagDrive::sideMemory(bool left) const {
   const int i = left ? 0 : 1;
-  return sideCur_[i] < sidePrev_[i] ? sideCur_[i] : sidePrev_[i];
+  float m = 200;
+  for (const auto& b : side_)
+    if (b[i] < m) m = b[i];
+  return m;
 }
 
 Decision ZigzagDrive::settle(ZigStep next, uint32_t nowUs) {
@@ -159,6 +176,7 @@ Decision ZigzagDrive::startTurn(float target, ZigStep next, float yaw, float rat
 
 bool ZigzagDrive::flipSweep() {
   ++flips_;
+  if (startedAtEdge_) return false;  // lane 1 ran along the far-side wall: nothing to sweep back
   if (++flipsInRegion_ >= kZzFlipsPerRegion) return false;
   flippedThisEnd_ = true;
   sweepHeading_ = norm(sweepHeading_ + 180.0f);
@@ -180,7 +198,7 @@ Decision ZigzagDrive::turnTrouble(const char* why, uint32_t nowUs) {
   const bool sweepTurn = step_ == ZigStep::ShiftAssess;
   if (sweepTurn && !flippedThisEnd_) {
     // Could not turn toward this sweep side: try the other side (pivot the other way).
-    if (!flipSweep()) return handOver("REGION_DONE", nowUs, kZzExploreUs);
+    if (!flipSweep()) return regionDone(nowUs);
     return backOff(ZigStep::EndAssess, nowUs);
   }
   if (reverses_ < kZzMaxReverses) return backOff(sweepTurn ? ZigStep::EndAssess : step_, nowUs);
@@ -191,6 +209,7 @@ Decision ZigzagDrive::handOver(const char* why, uint32_t nowUs, uint32_t minUs) 
   handOverWhy_ = why;
   fallbackMinUs_ = minUs;
   flipsInRegion_ = 0;
+  startedAtEdge_ = false;
   ++fallbacks_;
   phase_ = ZigPhase::Fallback;
   fallbackUs_ = nowUs;
@@ -199,16 +218,34 @@ Decision ZigzagDrive::handOver(const char* why, uint32_t nowUs, uint32_t minUs) 
   return stop(StopReason::Settling);
 }
 
-Decision ZigzagDrive::tick(bool irFault, uint32_t nowUs, bool imuOk, float yaw, float rate) {
+Decision ZigzagDrive::regionDone(uint32_t nowUs) {
+  if (startedAtEdge_) return finish("EDGE_DONE");
+  if (regions_ >= kZzDoneRegions) return finish("REGION_DONE");
+  return handOver("REGION_DONE", nowUs, kZzExploreUs);  // wander to another region
+}
+
+Decision ZigzagDrive::finish(const char* why) {
+  if (turn_.active()) turn_.abort();
+  handOverWhy_ = why;
+  phase_ = ZigPhase::Done;
+  return stop(StopReason::NavigationWait);
+}
+
+Decision ZigzagDrive::tick(bool irFault, uint32_t nowUs, ImuStatus imu, float yaw, float rate) {
   if (!initialized_) begin(nowUs);
+  const bool imuOk = imu == ImuStatus::Ready;
   if (phase_ == ZigPhase::FaultHeld || irFault) {
     if (turn_.active()) turn_.abort();
     phase_ = ZigPhase::FaultHeld;
     fallback_.tick(true, nowUs);  // keep the reactive planner latched too
     return stop(StopReason::NoFloorOrIrSignalLost);
   }
+  // Swept: motors stay stopped until reset (the IR check above still latches FAULT_HELD).
+  if (phase_ == ZigPhase::Done) return stop(StopReason::NavigationWait);
   if (phase_ == ZigPhase::Boot) {
     if (nowUs - bootUs_ < kZzBootHoldUs) return stop(StopReason::BootWait);
+    // MPU recalibrating after a failed attempt: keep standing still, do not drive reactively.
+    if (imu == ImuStatus::Calibrating) return stop(StopReason::BootWait);
     if (!imuOk) {
       handOverWhy_ = "NO_IMU";
       phase_ = ZigPhase::ReactiveOnly;
@@ -219,6 +256,7 @@ Decision ZigzagDrive::tick(bool irFault, uint32_t nowUs, bool imuOk, float yaw, 
     laneHeading_ = h0_;
     sweepHeading_ = norm(h0_ - 90.0f);
     lanes_ = 1;
+    forgetSides();
     return settle(ZigStep::LaneStart, nowUs);
   }
   if (phase_ == ZigPhase::ReactiveOnly) return fallback_.tick(false, nowUs);
@@ -250,6 +288,7 @@ Decision ZigzagDrive::tick(bool irFault, uint32_t nowUs, bool imuOk, float yaw, 
       ++lanes_;
       ++regions_;
       blockedStarts_ = 0;
+      forgetSides();
       return settle(ZigStep::LaneStart, nowUs);
     }
     return d;
@@ -278,31 +317,32 @@ Decision ZigzagDrive::tick(bool irFault, uint32_t nowUs, bool imuOk, float yaw, 
     return ranges_.decide(Motion::Stop, nowUs);
   }
   if (phase_ == ZigPhase::Recover) {
-    realignPending_ = false;
+    realignPending_ = false;  // the side memory is kept: same lane, same walls
     return settle(afterRecover_, nowUs);
   }
 
   const float l = ranges_.sample(0).cm, c = ranges_.sample(1).cm, r = ranges_.sample(2).cm;
   switch (phase_) {
     case ZigPhase::Lane: {
-      rememberSides(l, c, r, nowUs);
+      ageSides(laneForward_, nowUs);
+      laneForward_ = false;
+      rememberSides(l, c, r);
       if (c <= kZzFrontStopCm || l <= kZzSideStopCm || r <= kZzSideStopCm)
         return settle(ZigStep::EndAssess, nowUs);
       const float dev = angleDiffDeg(yaw, laneHeading_);
       if (std::fabs(dev) > kZzRealignDeg) {
-        // Stop, re-aim slightly past the lane heading, continue the same lane.
+        // Stop, re-aim exactly at the lane heading, continue the same lane (memory kept).
         ++realigns_;
-        float over = -0.5f * dev;
-        if (over > kZzRealignOverDeg) over = kZzRealignOverDeg;
-        if (over < -kZzRealignOverDeg) over = -kZzRealignOverDeg;
-        turnTarget_ = norm(laneHeading_ + over);
+        turnTarget_ = laneHeading_;
         phase_ = ZigPhase::Settle;
         step_ = ZigStep::LaneStart;
         settleUs_ = nowUs;
         realignPending_ = true;
         return stop(StopReason::Settling);
       }
-      return ranges_.decide(Motion::Forward, nowUs);
+      const Decision d = ranges_.decide(Motion::Forward, nowUs);
+      laneForward_ = d.motion == Motion::Forward;
+      return d;
     }
     case ZigPhase::Shift: {
       if (c <= kZzFrontStopCm || l <= kZzShiftSideStopCm || r <= kZzShiftSideStopCm ||
@@ -351,18 +391,21 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
   switch (step_) {
     case ZigStep::LaneStart: {
       // Not facing the lane heading (after recovery or hand-over): turn to it first.
-      if (std::fabs(angleDiffDeg(yaw, laneHeading_)) > kZzRealignDeg + kTurnToleranceDeg) {
+      if (std::fabs(angleDiffDeg(yaw, laneHeading_)) > kZzAimDeg + kTurnToleranceDeg) {
         motionUs_ = nowUs;
         return startTurn(laneHeading_, ZigStep::LaneStart, yaw, 0, nowUs);
       }
+      // Standing on the lane heading: what the diagonal sonars see now is beside the lane.
+      rememberSides(l, c, r);
       if (c >= kZzFrontStartCm && l > kZzSideStopCm && r > kZzSideStopCm) {
         blockedStarts_ = 0;
         reverses_ = 0;
         flippedThisEnd_ = false;
         phase_ = ZigPhase::Lane;
-        forgetSides(nowUs);
-        rememberSides(l, c, r, nowUs);
-        return startMotion(Motion::Forward, nowUs);
+        laneTickUs_ = nowUs;
+        const Decision d = startMotion(Motion::Forward, nowUs);
+        laneForward_ = d.motion == Motion::Forward;
+        return d;
       }
       if (++blockedStarts_ > kZzMaxBlockedStarts) return handOver("LANES_BLOCKED", nowUs);
       step_ = ZigStep::EndAssess;
@@ -380,11 +423,14 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
       const bool toLeft = angleDiffDeg(sweepHeading_, yaw) > 0;
       // (Current diagonal readings are not used: at the lane end they see the end wall.)
       const auto room = [&](bool left) { return sideMemory(left) >= kZzPivotSideCm; };
+      // End of lane 1 with a wall right beside the far side of the sweep: the robot started at
+      // the edge of the room, so the first blocked sweep direction means the room is swept.
+      if (lanes_ == 1 && regions_ == 1 && !room(!toLeft)) startedAtEdge_ = true;
       if (!room(toLeft)) {
         ++pivotBlocked_;
         // A wall right beside us on the sweep side: the room ends there, sweep back.
         if (!flippedThisEnd_ && room(!toLeft)) {
-          if (!flipSweep()) return handOver("REGION_DONE", nowUs, kZzExploreUs);
+          if (!flipSweep()) return regionDone(nowUs);
         } else {
           return handOver("NO_PIVOT_ROOM", nowUs);
         }
@@ -393,7 +439,7 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
       return startTurn(sweepHeading_, ZigStep::ShiftAssess, yaw, 0, nowUs);
     }
     case ZigStep::ShiftAssess: {
-      if (std::fabs(angleDiffDeg(yaw, sweepHeading_)) > kZzRealignDeg + kTurnToleranceDeg) {
+      if (std::fabs(angleDiffDeg(yaw, sweepHeading_)) > kZzAimDeg + kTurnToleranceDeg) {
         motionUs_ = nowUs;
         return startTurn(sweepHeading_, ZigStep::ShiftAssess, yaw, 0, nowUs);
       }
@@ -403,7 +449,7 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
       }
       if (!flippedThisEnd_) {
         // Far wall reached in the sweep direction: sweep back the other way from now on.
-        if (!flipSweep()) return handOver("REGION_DONE", nowUs, kZzExploreUs);
+        if (!flipSweep()) return regionDone(nowUs);
         motionUs_ = nowUs;
         return startTurn(sweepHeading_, ZigStep::ShiftAssess, yaw, 0, nowUs);
       }
@@ -412,6 +458,7 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
     case ZigStep::AfterShift: {
       laneHeading_ = norm(laneHeading_ + 180.0f);
       ++lanes_;
+      forgetSides();  // a new lane: the walls beside it are new
       motionUs_ = nowUs;
       return startTurn(laneHeading_, ZigStep::LaneStart, yaw, 0, nowUs);
     }

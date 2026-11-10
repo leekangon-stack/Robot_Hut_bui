@@ -16,7 +16,7 @@ robot::StatusLogger logger;
 robot::BootDrive drive(ranges);
 #if ROBOT_ZIGZAG_MODE && !ROBOT_TURN_TEST_MODE
 robot::ZigzagDrive zig(ranges, drive);
-int zzPhase = -1, zzStep = -1;
+int zzPhase = -1, zzStep = -1, zzCal = -1;
 #endif
 robot::ImuRuntime imu;
 #if ROBOT_TURN_TEST_MODE
@@ -118,22 +118,34 @@ void loop() {
 #if ROBOT_ZIGZAG_MODE && !ROBOT_TURN_TEST_MODE
   const float yaw = imu.yawDeg();
   const float rate = imu.tracker().rateDps();
-  const auto request = controlFault ? ir : zig.tick(floorFault, issuedUs, imu.ready(), yaw, rate);
+  const auto request = controlFault ? ir : zig.tick(floorFault, issuedUs, imu.status(), yaw, rate);
   const auto decision = safety.tick(request.motion, request.reason, issuedUs,
                                    zig.motionBounded(), zig.motionDeadlineUs());
   // Catch an IR fault first sampled by the final motor-output guard too.
   if (decision.reason == robot::StopReason::NoFloorOrIrSignalLost) {
-    zig.tick(true, micros(), imu.ready(), yaw, rate);
+    zig.tick(true, micros(), imu.status(), yaw, rate);
   }
   logger.poll(ranges, decision, digitalRead(16) == HIGH, micros(),
               decision.reason == robot::StopReason::ControlTimeout ? robot::DrivePhase::FaultHeld : zig.drivePhase(),
               zig.turnDirection(), zig.turnSegments(), motorPins(), imu.report());
-  // One ZZ line per zigzag state change: lane / turn / shift / hand-over.
-  if (static_cast<int>(zig.phase()) != zzPhase || static_cast<int>(zig.step()) != zzStep) {
-    char line[190];
+  // One ZZ line per zigzag state change (lane / turn / shift / hand-over / DONE) and per MPU
+  // calibration attempt (imu=CAL2/3 while it recalibrates, CAL_FAIL3/3 when it gave up).
+  const bool imuCal = imu.status() == robot::ImuStatus::Calibrating ||
+                      imu.status() == robot::ImuStatus::CalibrationFailed;
+  const int cal = imuCal ? imu.calibrationAttempt() * 2 +
+                               (imu.status() == robot::ImuStatus::CalibrationFailed ? 1 : 0)
+                         : 0;
+  if (static_cast<int>(zig.phase()) != zzPhase || static_cast<int>(zig.step()) != zzStep ||
+      cal != zzCal) {
+    char imuText[24] = "";
+    if (imuCal)
+      snprintf(imuText, sizeof imuText, " imu=%s%u/%u", robot::imuStatusName(imu.status()),
+               static_cast<unsigned>(imu.calibrationAttempt()),
+               static_cast<unsigned>(robot::kImuMaxCalAttempts));
+    char line[192];
     const int n = snprintf(line, sizeof line,
                            "ZZ t=%lu phase=%s next=%s lane=%u heading=%.1f sweep=%.1f yaw=%.1f "
-                           "realign=%u flips=%u trouble=%u fallback=%u%s%s\n",
+                           "realign=%u flips=%u trouble=%u fallback=%u%s%s%s\n",
                            static_cast<unsigned long>(millis()), robot::zigPhaseName(zig.phase()),
                            robot::zigStepName(zig.step()), static_cast<unsigned>(zig.lanes()),
                            static_cast<double>(zig.laneHeadingDeg()),
@@ -141,11 +153,12 @@ void loop() {
                            static_cast<unsigned>(zig.realigns()), static_cast<unsigned>(zig.flips()),
                            static_cast<unsigned>(zig.turnTroubles()),
                            static_cast<unsigned>(zig.fallbacks()),
-                           zig.lastHandOver()[0] ? " why=" : "", zig.lastHandOver());
+                           zig.lastHandOver()[0] ? " why=" : "", zig.lastHandOver(), imuText);
     // Sent whole by the status logger (never blocks, never mixed into another line).
     if (n > 0 && logger.note(line)) {
       zzPhase = static_cast<int>(zig.phase());
       zzStep = static_cast<int>(zig.step());
+      zzCal = cal;
     }
   }
 #else

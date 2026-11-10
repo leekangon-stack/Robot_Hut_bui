@@ -78,6 +78,7 @@ struct Config {
   float veerDps = -1.0f;                // true heading change while driving forward
   bool zigzag = true;
   uint32_t imuLostAtUs = 0;             // 0 = never
+  uint32_t calReadyAtUs = 0;            // MPU still (re)calibrating until then (0 = ready)
   uint32_t dropoutEveryMs = 0;          // sonar echo lost (NO_RISE) once per period
   uint32_t irFaultAtMs = 0;             // 0 = never
   uint32_t seconds = 600;
@@ -89,6 +90,8 @@ struct Result {
   float cov2 = 0, cov4 = 0;
   unsigned bumpsForward = 0, bumpsReverse = 0, bumpsTurn = 0, bumpsTurnFallback = 0;
   unsigned movedWhileNotReady = 0, movedAfterIr = 0, unboundedBlindMs = 0;
+  unsigned movedWhileCalibrating = 0, movedWhenDone = 0;
+  uint32_t doneAtMs = 0;                // 0 = never reached DONE
   float distance = 0;
   uint32_t longestStillMs = 0;
   uint16_t lanes = 0, fallbacks = 0, realigns = 0, flips = 0;
@@ -179,15 +182,21 @@ Result run(const Config& cfg, const char* ppm = nullptr, bool trace = false) {
                   now);
     }
     const bool imuOk = cfg.imuLostAtUs == 0 || now < cfg.imuLostAtUs;
+    const ImuStatus imu = !imuOk ? ImuStatus::Lost
+                        : now < cfg.calReadyAtUs ? ImuStatus::Calibrating : ImuStatus::Ready;
     const float t = static_cast<float>(ms) * 0.001f;
     const float yaw = trueTurned * cfg.gyroScale + cfg.gyroBiasDps * t;
     const float rate = omega * cfg.gyroScale + cfg.gyroBiasDps;
     const bool ir = cfg.irFaultAtMs && ms >= cfg.irFaultAtMs;
-    const Decision d = cfg.zigzag ? zig.tick(ir, now, imuOk, yaw, rate)
+    const Decision d = cfg.zigzag ? zig.tick(ir, now, imu, yaw, rate)
                                   : drive.tick(ir, now);
     const Motion m = d.motion;
     if (m != Motion::Stop && bank.health() != RangeHealth::Ready) ++res.movedWhileNotReady;
     if (m != Motion::Stop && ir) ++res.movedAfterIr;
+    if (m != Motion::Stop && imu == ImuStatus::Calibrating) ++res.movedWhileCalibrating;
+    const bool done = cfg.zigzag && zig.phase() == ZigPhase::Done;
+    if (done && !res.doneAtMs) res.doneAtMs = ms;
+    if (done && m != Motion::Stop) ++res.movedWhenDone;
     // Reverse and shift are blind/bounded motions: they must export a deadline.
     if (cfg.zigzag && (m == Motion::Reverse ||
                        (m == Motion::Forward && zig.phase() == ZigPhase::Shift)) &&
@@ -249,7 +258,8 @@ Result run(const Config& cfg, const char* ppm = nullptr, bool trace = false) {
       trueTurned += nth - th;
       x = nx; y = ny; th = nth;
     }
-    if (std::hypot(x - px, y - py) > 1.0f || std::fabs(omega) > 5) { stillSince = ms; px = x; py = y; }
+    // Standing still after DONE is the intended end, not a deadlock.
+    if (done || std::hypot(x - px, y - py) > 1.0f || std::fabs(omega) > 5) { stillSince = ms; px = x; py = y; }
     res.longestStillMs = std::max(res.longestStillMs, ms - stillSince);
     if (ms == 120000u || ms == 240000u) {
       unsigned fr = 0, cv = 0;
@@ -308,13 +318,16 @@ Result run(const Config& cfg, const char* ppm = nullptr, bool trace = false) {
 }
 
 void print(const Config& c, const Result& r) {
+  char doneText[24] = "";
+  if (r.doneAtMs) std::snprintf(doneText, sizeof doneText, " DONE@%.0fs", static_cast<double>(r.doneAtMs) / 1000.0);
   std::printf("%-34s %-8s 2min=%5.1f%% 4min=%5.1f%% end=%5.1f%%  bumpF=%u bumpR=%u bumpT=%u/%u  dist=%5.1fm  still_max=%4.1fs  "
-              "lanes=%u realign=%u flips=%u fallback=%u%s%s\n",
+              "lanes=%u realign=%u flips=%u fallback=%u%s%s%s\n",
               c.name, c.zigzag ? "ZIGZAG" : "REACTIVE", static_cast<double>(r.cov2),
               static_cast<double>(r.cov4), static_cast<double>(r.coverage),
               r.bumpsForward, r.bumpsReverse, r.bumpsTurn, r.bumpsTurnFallback, static_cast<double>(r.distance / 100.0f),
               static_cast<double>(r.longestStillMs) / 1000.0, r.lanes, r.realigns, r.flips,
-              r.fallbacks, r.fallbacks ? " last=" : "", r.fallbacks ? r.lastHandOver.c_str() : "");
+              r.fallbacks, (r.fallbacks || r.doneAtMs) ? " last=" : "",
+              (r.fallbacks || r.doneAtMs) ? r.lastHandOver.c_str() : "", doneText);
 }
 
 World emptyRoom() { return World(); }
@@ -399,6 +412,13 @@ int main() {
   const Result zNoImu = go(noImu, "zz_noimu.ppm");
   check(zNoImu.lastHandOver == "NO_IMU" && zNoImu.distance > 2000.0f,
         "no MPU: plain reactive mode from boot");
+  Config cal = base;
+  cal.name = "empty, MPU ready at 3rd calibration";
+  cal.calReadyAtUs = 10500000u;
+  const Result zCal = go(cal, "zz_cal.ppm");
+  check(zCal.movedWhileCalibrating == 0, "robot stands still while the MPU recalibrates");
+  check(zCal.lanes >= 3 && zCal.lastHandOver != "NO_IMU",
+        "lanes start after a late calibration (no reactive-only fallback)");
   Config drop = furn;
   drop.name = "furnished, sonar dropouts every 20 s";
   drop.dropoutEveryMs = 20000;
@@ -413,6 +433,7 @@ int main() {
     check(p.second.movedWhileNotReady == 0, "never moves on unconfirmed sonar ranges");
     check(p.second.movedAfterIr == 0, "never moves after an IR fault");
     check(p.second.unboundedBlindMs == 0, "reverse / shift always time bounded");
+    check(p.second.movedWhenDone == 0, "DONE keeps the motors stopped");
     if (p.first.sideMountDeg != 45) continue;  // +-90 deg: informational only (see below)
     check(p.second.bumpsForward == 0, "no forward collisions");
     check(p.second.bumpsTurn == 0, "zigzag never hits anything while pivoting");
