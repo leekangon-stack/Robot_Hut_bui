@@ -358,6 +358,34 @@ int main() {
           "A: short lane -> hand-over");
     check(r.y > 40.0f - 0.5f, "A: never behind the lane start");
   }
+  {  // v5.2 (floor log, dead end run 1): the lane starts with the front at only 30 cm and both
+     // diagonals at ~18 cm. Those readings are far too short to be the end wall (~1.41 x 30),
+     // so they are sides: no pivot may be tried toward either side (the old code remembered
+     // nothing below a 40 cm front and pivoted until the sonars read 6.9 / 4.9 cm).
+    Rig r;
+    r.room.w = 200; r.room.h = 200;
+    r.room.boxes.push_back({0, 0, 87, 200});
+    r.room.boxes.push_back({113, 0, 200, 200});
+    r.x = 100; r.y = 170;  // front wall 30 cm ahead, sides 13 cm (diagonals 18.4 cm)
+    bool pivoted = false;
+    check(r.runUntil(20000, [&] {
+      if (r.last.motion == Motion::TurnLeft || r.last.motion == Motion::TurnRight) pivoted = true;
+      return r.zig.phase() == ZigPhase::Fallback;
+    }), "v5.2: narrow start -> hand-over");
+    check(!pivoted, "v5.2: no pivot toward a side that was seen at 18 cm");
+    check(r.zig.sideMemory(true) < kZzPivotSideCm && r.zig.sideMemory(false) < kZzPivotSideCm,
+          "v5.2: both sides remembered although the front was below 40 cm");
+    check(std::strcmp(r.zig.lastHandOver(), "NO_PIVOT_ROOM") == 0, "v5.2: NO_PIVOT_ROOM");
+  }
+  {  // v5.2: the end wall itself must still not count as a side (front 30 cm, open sides: the
+     // diagonals see the end wall at ~42 cm > 1.2 x 30).
+    Rig r;
+    r.room.w = 300; r.room.h = 200;
+    r.x = 150; r.y = 170;
+    check(r.runUntil(10000, [&] { return r.zig.step() == ZigStep::EndAssess; }), "v5.2: lane ends");
+    check(r.zig.sideMemory(true) >= kZzPivotSideCm && r.zig.sideMemory(false) >= kZzPivotSideCm,
+          "v5.2: end wall not taken for a side wall");
+  }
   std::puts("PASS: zigzag v4/v5 (side memory through realign, MPU recalibration wait, 8 deg"
             " realign, DONE after 2nd flip / edge start, IR in DONE, front stop, half-turn side"
             " and retry, far wall without pivot)");

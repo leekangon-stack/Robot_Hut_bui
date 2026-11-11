@@ -83,6 +83,14 @@ constexpr float kZzTurnAbortCm = 3.0f;      // any echo this close during a pivo
 // Diagonal reading for a 13 cm side gap: (13 + 1.5) / sin 45 = 20.5 cm.
 constexpr float kZzPivotSideCm = 21.0f;
 constexpr float kZzSideMemoryFrontCm = 40.0f;
+// v5.2 (2026-11-11): standing at the lane start with the front at C <= 40 cm, a diagonal
+// reading below this x C is still a SIDE object: the end wall straight ahead reads ~1.41 x C
+// (45 deg) square on, ~1.04 x C with the robot 20 deg off it, ~0.9 x C at 30 deg. Floor log
+// (dead end, run 1): lane started with C = 30 cm and L/R = 17.2 / 18.3 cm (0.58..0.61 x C),
+// nothing was remembered, so both pivots were tried and only stopped at 6.9 / 4.9 cm.
+// Only at the lane start: applied while driving (ratio 0.75..1.2) a corner seen at an angle
+// was taken for a side wall and the 2D simulation started 20 deg off the walls fell to 13 %.
+constexpr float kZzSideNotEndWallRatio = 0.8f;
 // Side memory = the smallest diagonal reading of each side over the last ~60 cm of the lane,
 // counted in time the motors actually drive FORWARD (standing / pivoting does not age it):
 // 60 cm / 34 cm/s (measured 2026-11-06) = 1.8 s, kept in 6 buckets of 0.3 s (~10 cm).
@@ -191,7 +199,7 @@ class ZigzagDrive {
   void popSides(float cm);  // backed out this far: drop the newest side memory
   bool flipSweep();  // false: region done
   bool sweepAfter(uint32_t us) const;
-  void rememberSides(float l, float c, float r);
+  void rememberSides(float l, float c, float r, bool atLaneStart = false);
   void ageSides(bool forward, uint32_t nowUs);  // forward driving time moves the window
   void forgetSides();
   Decision stop(StopReason reason) const { return {Motion::Stop, reason}; }

@@ -6,8 +6,15 @@ constexpr float kSideStopCm = 15.0f;
 constexpr float kFrontStartCm = 35.0f;
 constexpr float kFrontStopCm = 30.0f;
 constexpr float kFrontTooCloseCm = 10.0f;
-// A pivot (normal or escape) toward a side needs at least this much room on that side.
+// A normal pivot toward a side needs at least this much room on that side.
 constexpr float kPivotSideCm = 30.0f;
+// A side-lock ESCAPE pivot (short, <= kEscapePivotMaxUs, aborted when the blocked side gets
+// kEscapeWorsenCm worse) needs this much on the side it turns to: the CV05 rectangle's front
+// corners need ~13 cm beside the body = a 20.5 cm diagonal reading (same measured limit as the
+// zigzag's kZzPivotSideCm). v5.2 (2026-11-11): with 30 cm the robot stood in SIDE_BLOCKED for
+// the 5 s reverse refill every time the open side read 21..30 cm (dead-end floor log: L 16 /
+// R 22.8, L 29.7 / R 16.6, L 21.6 / R 16.6, L 29.4 / R 13.9 -> ~5 s each, ~80 of 110 s idle).
+constexpr float kEscapePivotSideCm = 21.0f;
 constexpr uint8_t kEscapePivot = 1;
 constexpr uint8_t kEscapeReverse = 2;
 }
@@ -76,8 +83,8 @@ Decision BootDrive::startEscape(float left, float front, float right, uint32_t n
   Motion pivot = Motion::Stop;
   // Never pivot into a too-close front, and only toward a side with room.
   if (front > kReverseTriggerCm) {
-    if (rightBlocked && !leftBlocked && left >= kPivotSideCm) pivot = Motion::TurnLeft;
-    if (leftBlocked && !rightBlocked && right >= kPivotSideCm) pivot = Motion::TurnRight;
+    if (rightBlocked && !leftBlocked && left >= kEscapePivotSideCm) pivot = Motion::TurnLeft;
+    if (leftBlocked && !rightBlocked && right >= kEscapePivotSideCm) pivot = Motion::TurnRight;
   }
   const bool canReverse = enableReverse_ && reverseSegments_ < kMaxReverseSegments;
   const bool alternate = lastEscape_ == kEscapePivot && canReverse;

@@ -120,10 +120,14 @@ void ZigzagDrive::ageSides(bool forward, uint32_t nowUs) {
   }
 }
 
-void ZigzagDrive::rememberSides(float l, float c, float r) {
-  if (c <= kZzSideMemoryFrontCm) return;  // diagonal sonars may be seeing the end wall
-  if (l < side_[0][0]) side_[0][0] = l;
-  if (r < side_[0][1]) side_[0][1] = r;
+void ZigzagDrive::rememberSides(float l, float c, float r, bool atLaneStart) {
+  // Far from the end wall every reading is a side. Closer, only while standing at the lane start
+  // and only a reading too short to be the end wall (see kZzSideNotEndWallRatio); while driving
+  // toward the end wall the old rule stays (a corner seen at an angle reads short too).
+  const bool far = c > kZzSideMemoryFrontCm;
+  const float endWallMin = atLaneStart ? kZzSideNotEndWallRatio * c : 0.0f;
+  if ((far || l < endWallMin) && l < side_[0][0]) side_[0][0] = l;
+  if ((far || r < endWallMin) && r < side_[0][1]) side_[0][1] = r;
 }
 
 void ZigzagDrive::popSides(float cm) {
@@ -456,7 +460,7 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
         return startTurn(laneHeading_, ZigStep::LaneStart, yaw, 0, nowUs);
       }
       // Standing on the lane heading: what the diagonal sonars see now is beside the lane.
-      rememberSides(l, c, r);
+      rememberSides(l, c, r, true);
       if (c >= kZzFrontStartCm && l > kZzSideStopCm && r > kZzSideStopCm) {
         blockedStarts_ = 0;
         reverses_ = 0;

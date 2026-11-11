@@ -1,4 +1,5 @@
 #include "boot_drive.hpp"
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -174,6 +175,34 @@ int main() {
     for (const auto& s : e) expect(s.motion == Motion::Reverse, "both blocked: only backups");
     if (e.size() >= 3)
       expect(e[2].startUs - e[1].startUs >= kReverseRefillUs - 1000u, "blind backups are rate limited");
+  }
+  // 7b. v5.2 (dead-end floor log): left locked at 14 cm, the open right side reads only 23 cm
+  //     (21..30). An escape pivot AWAY (right) is allowed from 21 cm, so the robot keeps moving
+  //     instead of standing for the 5 s reverse refill once its two backups are used.
+  {
+    Robot r;
+    r.cm = {{14, 40, 23}};
+    r.run(6000000u);
+    const auto e = r.escapes();
+    unsigned right = 0, left = 0;
+    uint32_t longestIdle = 0;
+    for (size_t i = 0; i < e.size(); ++i) {
+      right += e[i].motion == Motion::TurnRight;
+      left += e[i].motion == Motion::TurnLeft;
+      if (i > 0) longestIdle = std::max(longestIdle, e[i].startUs - e[i - 1].endUs);
+    }
+    expect(right >= 1, "open side 23 cm: escape pivots away from the blocked side");
+    expect(left == 0, "never pivots toward the blocked side");
+    expect(e.size() >= 4 && longestIdle < 3000000u,
+           "no 5 s stand-still while the open side has 21..30 cm");
+  }
+  // 7c. The open side below 21 cm still allows no pivot (only rate-limited backups).
+  {
+    Robot r;
+    r.cm = {{14, 40, 19}};
+    r.run(6000000u);
+    for (const auto& s : r.escapes())
+      expect(s.motion == Motion::Reverse, "open side < 21 cm: no escape pivot");
   }
   // 8. IR priority during an escape: stop at once, latch stays after LOW.
   {
