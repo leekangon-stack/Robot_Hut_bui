@@ -16,6 +16,10 @@ class StatusLogger {
   // Queue one complete text line (e.g. a ZZ zigzag line). It is sent whole, between the
   // status lines, never mixed into one. Returns false if the small queue is full (try again).
   bool note(const char* text);
+  // Optional copy of every complete line (WiFi log page). Called once per line, when the
+  // line is formed, whatever the Serial buffer does. Must not block.
+  using Mirror = void (*)(const char* text, std::size_t length);
+  void setMirror(Mirror mirror) { mirror_ = mirror; }
  private:
   struct Event {
     RangeHealth health; StopReason reason; uint32_t atUs;
@@ -46,6 +50,7 @@ class StatusLogger {
   std::size_t length_ = 0, sent_ = 0;
   char notes_[4][192]{};
   uint8_t noteHead_ = 0, noteCount_ = 0;
+  Mirror mirror_ = nullptr;
 };
 const char* stopReasonName(StopReason reason);
 }  // namespace robot

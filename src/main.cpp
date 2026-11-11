@@ -7,6 +7,7 @@
 #include "robot_mode.hpp"
 #include "turn_test.hpp"
 #include "zigzag.hpp"
+#include "wifi_log.hpp"
 
 namespace {
 robot::SafetyRuntime safety;
@@ -33,6 +34,14 @@ uint8_t motorPins() {
 }
 
 #if ROBOT_TURN_TEST_MODE
+// Turn-test lines go to Serial and, when enabled, to the WiFi log page.
+void out(const char* line) {
+  Serial.print(line);
+#if ROBOT_WIFI_LOG
+  robot::wifiLogWrite(line, strlen(line));
+#endif
+}
+
 // TURN TEST mode (robot_mode.hpp): pivot-only measurement, same safety path to the motors.
 void turnTestLoop() {
   const auto ir = safety.observeIr();
@@ -53,16 +62,17 @@ void turnTestLoop() {
   robot::TurnResult result;
   if (turnTest.takeResult(result)) {
     robot::formatTurnResult(line, sizeof line, result);
-    Serial.print(line);
+    out(line);
   }
   if (turnTest.takeSummary()) {
     robot::formatTurnSummary(line, sizeof line, true, turnTest.left());
-    Serial.print(line);
+    out(line);
     robot::formatTurnSummary(line, sizeof line, false, turnTest.right());
-    Serial.print(line);
-    Serial.printf("TURNTEST_END state=%s base=%.1f yaw=%.1f\n",
+    out(line);
+    snprintf(line, sizeof line, "TURNTEST_END state=%s base=%.1f yaw=%.1f\n",
                   robot::turnTestStateName(turnTest.state()),
                   static_cast<double>(turnTest.baseDeg()), static_cast<double>(imu.yawDeg()));
+    out(line);
   }
   // Trace: every 50 ms while turning (to see the coast), otherwise every 500 ms.
   const uint32_t nowMs = millis();
@@ -73,12 +83,13 @@ void turnTestLoop() {
     char yaw[16];
     if (imu.ready()) snprintf(yaw, sizeof yaw, "%.1f", static_cast<double>(imu.yawDeg()));
     else snprintf(yaw, sizeof yaw, "?%s", robot::imuStatusName(imu.status()));
-    Serial.printf("TT t=%lu state=%s yaw=%s target=%.1f rate=%.0f PINS=%u%u%u%u IR=%d\n",
+    snprintf(line, sizeof line, "TT t=%lu state=%s yaw=%s target=%.1f rate=%.0f PINS=%u%u%u%u IR=%d\n",
                   static_cast<unsigned long>(nowMs), robot::turnTestStateName(turnTest.state()),
                   yaw, static_cast<double>(turnTest.turn().targetDeg()),
                   static_cast<double>(imu.tracker().rateDps()),
                   pins & 1u, (pins >> 1) & 1u, (pins >> 2) & 1u, (pins >> 3) & 1u,
                   digitalRead(16) == HIGH ? 1 : 0);
+    out(line);
   }
 }
 #endif
@@ -92,6 +103,12 @@ void setup() {
   zig.begin(micros());
 #endif
   Serial.begin(115200);
+#if ROBOT_WIFI_LOG
+  // WiFi starts in its own task on core 0; setup() and the loop never wait for it.
+  robot::wifiLogBegin();
+  logger.setMirror(robot::wifiLogWrite);
+  logger.note("WIFI_LOG AP=" ROBOT_WIFI_AP_SSID " page=http://192.168.4.1\n");
+#endif
   sonar.begin();
   imu.begin(micros());  // calibrates inside the 5 s boot hold; a missing MPU never stops the robot
 #if ROBOT_TURN_TEST_MODE

@@ -6,6 +6,9 @@
 using namespace robot;
 HardwareSerial Serial;
 std::string output;
+std::string mirrored;
+int mirrorCalls = 0;
+void mirror(const char* text, size_t length) { mirrored.append(text, length); ++mirrorCalls; }
 int room = 64;
 void HardwareSerial::begin(unsigned long) {}
 int HardwareSerial::availableForWrite() { return room; }
@@ -145,6 +148,26 @@ int main() {
     room = 64;
     for (uint32_t t = 2100000u; t < 3000000u; t += 1000u) nl.poll(nb, nd, false, t);
     check(output.find("ZZ blocked\n") != std::string::npos, "note sent once the port drains");
+  }
+  {
+    // WiFi mirror: every line copied once and whole, also while Serial is full.
+    RangeBank mb;
+    StatusLogger ml;
+    ml.setMirror(mirror);
+    const Decision md{Motion::Stop, StopReason::RangeInitializing};
+    output.clear();
+    room = 64;
+    ml.note("ZZ wifi\n");
+    for (uint32_t t = 3000000u; t < 4100000u; t += 1000u) ml.poll(mb, md, false, t);
+    check(mirrored.find("ZZ wifi\n") != std::string::npos, "note mirrored");
+    check(mirrored.find("FW=") != std::string::npos, "FW line mirrored");
+    check(mirrored == output, "mirror gets exactly what Serial got, each line once");
+    const int calls = mirrorCalls;
+    room = 0;
+    ml.note("ZZ full\n");
+    for (uint32_t t = 4100000u; t < 4200000u; t += 1000u) ml.poll(mb, md, false, t);
+    check(mirrorCalls == calls + 1 && mirrored.find("ZZ full\n") != std::string::npos,
+          "line mirrored once while Serial is full, not repeated every poll");
   }
   std::puts("PASS: M5 bounded nonblocking events and snapshots");
 }

@@ -163,6 +163,7 @@ void StatusLogger::poll(const RangeBank& bank, Decision decision, bool irHigh,
     }
     length_ = std::strlen(pending_);
     if (length_ == 0) return;
+    if (mirror_ != nullptr) mirror_(pending_, length_);
   }
   const int room = Serial.availableForWrite();
   if (room <= 0) return;

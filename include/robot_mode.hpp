@@ -30,3 +30,27 @@
 #define ROBOT_ZIGZAG_MODE 0
 #endif
 #endif
+
+// ROBOT_WIFI_LOG
+//   1 = the robot makes its own WiFi (access point) and shows the live log on a web page:
+//       connect the phone/laptop to ROBOT_WIFI_AP_SSID, open http://192.168.4.1
+//       Log only (one way): the page cannot drive the robot. Serial log works as before.
+//   0 = no WiFi at all (exactly the old firmware).
+// Transmit power is kept low (ROBOT_WIFI_TX_QDBM, 0.25 dBm steps) to limit the radio
+// current peaks: the sonar already loses its signal when the 5 V rail sags (log 10-11/11).
+#ifndef ROBOT_WIFI_LOG
+#ifdef ARDUINO_ARCH_ESP32
+#define ROBOT_WIFI_LOG 1
+#else
+#define ROBOT_WIFI_LOG 0
+#endif
+#endif
+#ifndef ROBOT_WIFI_AP_SSID
+#define ROBOT_WIFI_AP_SSID "Robot-CV05"
+#endif
+#ifndef ROBOT_WIFI_AP_PASS
+#define ROBOT_WIFI_AP_PASS "robotcv05"   // at least 8 characters
+#endif
+#ifndef ROBOT_WIFI_TX_QDBM
+#define ROBOT_WIFI_TX_QDBM 34            // 8.5 dBm, plenty for one room
+#endif
