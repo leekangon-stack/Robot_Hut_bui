@@ -57,6 +57,20 @@ constexpr float kZzHalfTurnDeg = 170.0f;
 // lane), the robot does not pivot toward it at all and flips / finishes at once.
 // Log 1 (2026-11-10): the pivot toward that wall was only stopped at 9.2 cm (TURN_TOO_CLOSE).
 constexpr float kZzFarWallSideCm = 35.0f;
+// v5.1 (2026-11-11): escape from a dead end. When no side has room to pivot at the lane end,
+// back straight out along the lane just driven (that floor and strip were clear moments ago)
+// in the same bounded 200 ms reverse pulses, giving back the side memory of the strip left
+// behind, until one side has room; only then hand over to the reactive mode. Floor log v5 #2
+// (2026-11-11): in a ~55 cm wide pocket the reactive mode stood still for 3 x 20 s (60 of
+// 125 s). Blind motion: at most kZzEscapeMaxCm and never more than this lane drove forward
+// (minus kZzEscapeMarginCm), only while still facing the lane (kZzEscapeMaxDevDeg).
+constexpr float kZzEscapeMaxCm = 40.0f;
+constexpr float kZzEscapeMarginCm = 5.0f;
+constexpr float kZzEscapeMaxDevDeg = 15.0f;
+// Speeds used to convert motor time to distance: forward measured 34 cm/s (2026-11-06);
+// reverse ASSUMED 27 cm/s (two 200 ms backups moved <= 11 cm, 2026-11-07) - to be measured.
+constexpr float kZzForwardCmPerS = 34.0f;
+constexpr float kZzReverseCmPerS = 27.0f;
 constexpr float kZzTurnAbortCm = 3.0f;      // any echo this close during a pivot: hand over
 // The chassis is a 40 x 30 cm rectangle that pivots about the wheel axle 26 cm behind the
 // front: the front corners sweep a ~28 cm circle, i.e. they need ~13 cm free beside the body
@@ -148,6 +162,8 @@ class ZigzagDrive {
   uint16_t pivotBlocked() const { return pivotBlocked_; }
   uint16_t regions() const { return regions_; }
   uint16_t turnTroubles() const { return turnTroubles_; }
+  uint16_t escapes() const { return escapes_; }      // dead-end escapes started
+  float escapedCm() const { return escapedCm_; }     // backed out at the current lane end
   const char* lastHandOver() const { return handOverWhy_; }
   bool startedAtEdge() const { return startedAtEdge_; }
   bool farWall() const { return farWall_; }
@@ -167,6 +183,9 @@ class ZigzagDrive {
   // giving up to the reactive mode.
   Decision turnTrouble(const char* why, uint32_t nowUs);
   Decision backOff(ZigStep next, uint32_t nowUs);
+  // No room to pivot at the lane end: back out along the lane, or hand over (see kZzEscapeMaxCm).
+  Decision tryEscape(const char* why, float yaw, uint32_t nowUs);
+  void popSides(float cm);  // backed out this far: drop the newest side memory
   bool flipSweep();  // false: region done
   bool sweepAfter(uint32_t us) const;
   void rememberSides(float l, float c, float r);
@@ -198,6 +217,10 @@ class ZigzagDrive {
   bool laneForward_ = false;            // last LANE decision really drove forward
   bool startedAtEdge_ = false;
   bool farWall_ = false;      // last shift ended at the far wall (see kZzFarWallSideCm)
+  bool escaping_ = false;     // backing out of a dead end (see kZzEscapeMaxCm)
+  float escapedCm_ = 0, popCm_ = 0;
+  uint32_t laneForwardUs_ = 0;  // forward motor time in this lane
+  uint16_t escapes_ = 0;
   bool halfTurn_ = false;     // the running turn started as a half turn
   int8_t avoidTurnDir_ = 0;   // +1 / -1: turn the other way round (see kZzHalfTurnDeg)
   uint16_t pivotBlocked_ = 0;

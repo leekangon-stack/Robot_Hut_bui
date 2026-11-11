@@ -436,6 +436,8 @@ int main() {
     check(p.second.movedWhenDone == 0, "DONE keeps the motors stopped");
     if (p.first.sideMountDeg != 45) continue;  // +-90 deg: informational only (see below)
     check(p.second.bumpsForward == 0, "no forward collisions");
+    // v5.1: the dead-end escape backs out blind (no rear sonar): it must never hit anything.
+    check(p.second.bumpsReverse == 0, "no collisions while reversing");
     check(p.second.bumpsTurn == 0, "zigzag never hits anything while pivoting");
     if (!p.first.irFaultAtMs)
       check(p.second.longestStillMs < 15000, "never stands still for 15 s (no deadlock)");

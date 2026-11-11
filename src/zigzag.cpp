@@ -108,6 +108,7 @@ void ZigzagDrive::ageSides(bool forward, uint32_t nowUs) {
   laneTickUs_ = nowUs;
   if (!forward) return;  // standing / pivoting does not move the window
   if (dt > kZzMaxForwardStepUs) dt = kZzMaxForwardStepUs;
+  laneForwardUs_ += dt;
   sideForwardUs_ += dt;
   while (sideForwardUs_ >= kZzSideBucketUs) {  // newest bucket full: shift, drop the oldest
     sideForwardUs_ -= kZzSideBucketUs;
@@ -123,6 +124,24 @@ void ZigzagDrive::rememberSides(float l, float c, float r) {
   if (c <= kZzSideMemoryFrontCm) return;  // diagonal sonars may be seeing the end wall
   if (l < side_[0][0]) side_[0][0] = l;
   if (r < side_[0][1]) side_[0][1] = r;
+}
+
+void ZigzagDrive::popSides(float cm) {
+  // One bucket is kZzSideBucketUs of forward driving (~10 cm). The newest bucket (the strip now
+  // in front of the robot) is dropped; the slot freed at the old end stands for ground more
+  // than ~60 cm behind the robot, which a pivot never reaches, so it does not limit (200).
+  // (The escape is capped at kZzEscapeMaxCm < the window, so real buckets always remain.)
+  const float bucketCm = kZzSideBucketUs * 1e-6f * kZzForwardCmPerS;
+  popCm_ += cm;
+  while (popCm_ >= bucketCm) {
+    popCm_ -= bucketCm;
+    for (uint8_t i = 0; i + 1 < kZzSideBuckets; ++i) {
+      side_[i][0] = side_[i + 1][0];
+      side_[i][1] = side_[i + 1][1];
+    }
+    side_[kZzSideBuckets - 1][0] = side_[kZzSideBuckets - 1][1] = 200;
+    sideForwardUs_ = 0;
+  }
 }
 
 float ZigzagDrive::sideMemory(bool left) const {
@@ -166,7 +185,9 @@ Decision ZigzagDrive::startTurn(float target, ZigStep next, float yaw, float rat
       left = !left;
     if (!(left ? leftOk : rightOk)) {
       ++pivotBlocked_;
-      return handOver("NO_PIVOT_ROOM", nowUs);
+      // At a lane end (still facing the lane) back out first; otherwise hand over.
+      return next == ZigStep::ShiftAssess ? tryEscape("NO_PIVOT_ROOM", yaw, nowUs)
+                                          : handOver("NO_PIVOT_ROOM", nowUs);
     }
     if (left != shortLeft || halfTurn_) {
       // Turn the chosen way, at most 179 deg at once (TurnController takes the short way);
@@ -206,6 +227,22 @@ Decision ZigzagDrive::backOff(ZigStep next, uint32_t nowUs) {
   return startMotion(Motion::Reverse, nowUs);
 }
 
+Decision ZigzagDrive::tryEscape(const char* why, float yaw, uint32_t nowUs) {
+  const float laneCm = laneForwardUs_ * 1e-6f * kZzForwardCmPerS;
+  const float stepCm = kZzReverseUs * 1e-6f * kZzReverseCmPerS;
+  const bool facingLane = std::fabs(angleDiffDeg(yaw, laneHeading_)) <= kZzEscapeMaxDevDeg;
+  if (!facingLane || escapedCm_ + stepCm > kZzEscapeMaxCm ||
+      escapedCm_ + stepCm > laneCm - kZzEscapeMarginCm)
+    return handOver(why, nowUs);
+  if (!escaping_) ++escapes_;
+  escaping_ = true;
+  handOverWhy_ = "ESCAPE";
+  escapedCm_ += stepCm;
+  reverseNext_ = ZigStep::EndAssess;
+  phase_ = ZigPhase::Reverse;
+  return startMotion(Motion::Reverse, nowUs);
+}
+
 Decision ZigzagDrive::turnTrouble(const char* why, uint32_t nowUs) {
   ++turnTroubles_;
   handOverWhy_ = why;  // shown in the ZZ line even when no hand-over follows
@@ -226,6 +263,8 @@ Decision ZigzagDrive::handOver(const char* why, uint32_t nowUs, uint32_t minUs) 
   startedAtEdge_ = false;
   farWall_ = false;
   avoidTurnDir_ = 0;
+  escaping_ = false;
+  escapedCm_ = popCm_ = 0;
   ++fallbacks_;
   phase_ = ZigPhase::Fallback;
   fallbackUs_ = nowUs;
@@ -367,7 +406,10 @@ Decision ZigzagDrive::tick(bool irFault, uint32_t nowUs, ImuStatus imu, float ya
       return ranges_.decide(Motion::Forward, nowUs);
     }
     case ZigPhase::Reverse: {
-      if (nowUs - motionUs_ >= kZzReverseUs - 2000u) return settle(reverseNext_, nowUs);
+      if (nowUs - motionUs_ >= kZzReverseUs - 2000u) {
+        if (escaping_) popSides(kZzReverseUs * 1e-6f * kZzReverseCmPerS);
+        return settle(reverseNext_, nowUs);
+      }
       return ranges_.decide(Motion::Reverse, nowUs);
     }
     case ZigPhase::Turn: {
@@ -420,6 +462,9 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
         reverses_ = 0;
         flippedThisEnd_ = false;
         avoidTurnDir_ = 0;
+        escaping_ = false;
+        escapedCm_ = popCm_ = 0;
+        laneForwardUs_ = 0;
         phase_ = ZigPhase::Lane;
         laneTickUs_ = nowUs;
         const Decision d = startMotion(Motion::Forward, nowUs);
@@ -444,7 +489,10 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
       const auto room = [&](bool left) { return sideMemory(left) >= kZzPivotSideCm; };
       // End of lane 1 with a wall right beside the far side of the sweep: the robot started at
       // the edge of the room, so the first blocked sweep direction means the room is swept.
-      if (lanes_ == 1 && regions_ == 1 && !room(!toLeft)) startedAtEdge_ = true;
+      // (Not while backing out: the memory left behind is gone, not a wall. And not when the
+      // sweep side is blocked too: that is a dead end / narrow pocket, not the room's edge.)
+      if (lanes_ == 1 && regions_ == 1 && !escaping_ && !room(!toLeft) && room(toLeft))
+        startedAtEdge_ = true;
       // The last shift ended at the far wall and that wall runs beside this lane: no shift is
       // possible in this direction, so do not pivot toward it (see kZzFarWallSideCm).
       const bool farWallHere = farWall_ && sideMemory(toLeft) < kZzFarWallSideCm;
@@ -455,7 +503,8 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
         if (!flippedThisEnd_ && room(!toLeft)) {
           if (!flipSweep()) return regionDone(nowUs);
         } else {
-          return handOver("NO_PIVOT_ROOM", nowUs);
+          // Neither side has room: back out along the lane before giving up.
+          return tryEscape("NO_PIVOT_ROOM", yaw, nowUs);
         }
       }
       motionUs_ = nowUs;
@@ -468,6 +517,7 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
       }
       if (c >= kZzShiftMinFrontCm && l > kZzShiftSideStopCm && r > kZzShiftSideStopCm) {
         avoidTurnDir_ = 0;
+        escaping_ = false;
         phase_ = ZigPhase::Shift;
         return startMotion(Motion::Forward, nowUs);
       }

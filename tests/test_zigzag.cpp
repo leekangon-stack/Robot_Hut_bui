@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 #include <vector>
 using namespace robot;
 
@@ -23,9 +24,11 @@ namespace {
 constexpr float kPi = 3.14159265f;
 
 struct Post { float x, y, r; };
+struct Box { float x0, y0, x1, y1; };
 struct Room {
   float w = 200, h = 200;
   std::vector<Post> posts;
+  std::vector<Box> boxes;
   // Distance from (x, y) along math angle phi (deg, 0 = +x) to the walls / posts, clipped at
   // 200 cm.
   float ray(float x, float y, float phi) const {
@@ -42,6 +45,23 @@ struct Room {
       if (disc < 0) continue;
       const float hit = -b - std::sqrt(disc);
       if (hit > 0) t = std::fmin(t, hit);
+    }
+    for (const auto& q : boxes) {  // ray / axis-aligned box (slab method)
+      float tmin = 0, tmax = 1e9f;
+      const float o[2] = {x, y}, d[2] = {dx, dy}, lo[2] = {q.x0, q.y0}, hi[2] = {q.x1, q.y1};
+      bool miss = false;
+      for (int k = 0; k < 2 && !miss; ++k) {
+        if (std::fabs(d[k]) < 1e-6f) {
+          if (o[k] < lo[k] || o[k] > hi[k]) miss = true;
+          continue;
+        }
+        float t0 = (lo[k] - o[k]) / d[k], t1 = (hi[k] - o[k]) / d[k];
+        if (t0 > t1) std::swap(t0, t1);
+        tmin = std::fmax(tmin, t0);
+        tmax = std::fmin(tmax, t1);
+        if (tmin > tmax) miss = true;
+      }
+      if (!miss && tmin > 0) t = std::fmin(t, tmin);
     }
     return t < 2 ? 2 : t;
   }
@@ -289,6 +309,54 @@ int main() {
     check(std::fabs(angleDiffDeg(r.yaw, 90.0f)) <= kZzAimDeg + kTurnToleranceDeg,
           "C1 retry: facing the sweep direction");
     check(r.zig.fallbacks() == 0 && r.zig.turnTroubles() == 1, "C1 retry: no further trouble");
+  }
+  {  // v5.1 A: the lane ends in a short narrow pocket (both diagonals ~18 cm, no room to pivot
+     // either way, like floor log v5 #2): back out along the lane until a side has room, then
+     // shift as usual - no hand-over to the reactive mode.
+    Rig r;
+    r.room.w = 200; r.room.h = 200;
+    r.room.boxes.push_back({0, 165, 87, 200});    // left of the pocket
+    r.room.boxes.push_back({113, 165, 200, 200}); // right of the pocket (pocket 26 cm wide)
+    r.x = 100; r.y = 30;
+    float yEnd = 0;
+    check(r.runUntil(20000, [&] {
+      if (r.zig.step() == ZigStep::EndAssess && yEnd == 0) yEnd = r.y;
+      return r.zig.escapes() == 1;
+    }), "A: no room to pivot at the pocket end -> escape starts");
+    check(r.zig.fallbacks() == 0, "A: no hand-over");
+    check(r.runUntil(20000, [&] { return r.zig.phase() == ZigPhase::Shift; }),
+          "A: after backing out it turns and shifts");
+    check(r.zig.fallbacks() == 0 && r.zig.escapes() == 1, "A: still no hand-over, one escape");
+    check(r.zig.escapedCm() <= kZzEscapeMaxCm + 0.1f && r.zig.escapedCm() > 5.0f,
+          "A: backed out within the limit");
+    check(yEnd - r.y > 5.0f && yEnd - r.y <= kZzEscapeMaxCm, "A: really moved back along the lane");
+  }
+  {  // v5.1 A: a long dead-end corridor (no room anywhere in the side memory): back out at most
+     // kZzEscapeMaxCm (never past the lane start), then hand over as before.
+    Rig r;
+    r.room.w = 200; r.room.h = 200;
+    r.room.boxes.push_back({0, 0, 87, 200});
+    r.room.boxes.push_back({113, 0, 200, 200});
+    r.x = 100; r.y = 30;
+    float yEnd = 0;
+    check(r.runUntil(20000, [&] {
+      if (r.zig.step() == ZigStep::EndAssess && yEnd == 0) yEnd = r.y;
+      return r.zig.phase() == ZigPhase::Fallback;
+    }), "A: corridor -> hand-over in the end");
+    check(r.zig.escapes() == 1 && std::strcmp(r.zig.lastHandOver(), "NO_PIVOT_ROOM") == 0,
+          "A: escaped first, then NO_PIVOT_ROOM");
+    check(yEnd - r.y <= kZzEscapeMaxCm + 1.0f, "A: never backs out more than the limit");
+    check(r.y > 30.0f - 1.0f, "A: never backs out past the lane start");
+  }
+  {  // v5.1 A: a short lane (started near the dead end): backs out at most what it drove.
+    Rig r;
+    r.room.w = 200; r.room.h = 100;
+    r.room.boxes.push_back({0, 0, 87, 100});
+    r.room.boxes.push_back({113, 0, 200, 100});
+    r.x = 100; r.y = 40;  // ~30 cm of lane before the stop
+    check(r.runUntil(20000, [&] { return r.zig.phase() == ZigPhase::Fallback; }),
+          "A: short lane -> hand-over");
+    check(r.y > 40.0f - 0.5f, "A: never behind the lane start");
   }
   std::puts("PASS: zigzag v4/v5 (side memory through realign, MPU recalibration wait, 8 deg"
             " realign, DONE after 2nd flip / edge start, IR in DONE, front stop, half-turn side"
