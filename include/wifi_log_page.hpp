@@ -46,7 +46,7 @@ let lines=[],part='',next='0',boot='',paused=false,dirty=false,gen=0,lastOk=0;
 try{const s=JSON.parse(localStorage.getItem(KEY)||'null');if(s){lines=s.lines||[];next=s.next||'0';boot=s.boot||'';part=s.part||''}}catch(e){}
 const now=()=>new Date().toLocaleTimeString('vi-VN');
 function cls(l){if(l.startsWith('---'))return'm';if(l.startsWith('ZZ'))return/why=|DONE|FALLBACK/.test(l)?'v':'z';
-if(l.startsWith('EVENT'))return/FAULT|NO_FLOOR|IR=1 /.test(l)?'e':'v';if(/DROP|FAIL|FAULT/.test(l))return'e';return l.startsWith('FW=')?'f':''}
+if(l.startsWith('EVENT'))return/FAULT|NO_FLOOR|IR=1 /.test(l)?'e':'v';if(l.startsWith('BOOT'))return/BROWNOUT|PANIC|WDT|UNKNOWN/.test(l)?'e':'m';if(/DROP|FAIL|FAULT/.test(l))return'e';return l.startsWith('FW=')?'f':''}
 function ok(l){if($('hf').checked&&l.startsWith('FW='))return false;const q=$('q').value.trim().toLowerCase();return!q||l.toLowerCase().includes(q)}
 function row(l){const d=document.createElement('div');d.textContent=l;d.className=cls(l);return d}
 function bottom(){if($('au').checked)log.scrollTop=log.scrollHeight}

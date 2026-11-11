@@ -8,6 +8,9 @@
 #include "turn_test.hpp"
 #include "zigzag.hpp"
 #include "wifi_log.hpp"
+#ifdef ARDUINO_ARCH_ESP32
+#include <esp_system.h>
+#endif
 
 namespace {
 robot::SafetyRuntime safety;
@@ -32,6 +35,27 @@ uint8_t motorPins() {
     if (digitalRead(4 + i) == HIGH) mask |= static_cast<uint8_t>(1u << i);
   return mask;
 }
+
+#ifdef ARDUINO_ARCH_ESP32
+// Why the ESP32 started (it remembers the cause of the previous reset). Added 12/11 because
+// the robot restarted right after every motor start (suspected battery sag -> BROWNOUT;
+// PANIC/WDT would mean a software fault instead).
+const char* resetReasonName(esp_reset_reason_t reason) {
+  switch (reason) {
+    case ESP_RST_POWERON: return "POWERON";     // switched on / USB plugged in
+    case ESP_RST_EXT: return "EXT_PIN";         // EN pin (RESET button, upload)
+    case ESP_RST_SW: return "SOFTWARE";         // esp_restart()
+    case ESP_RST_PANIC: return "PANIC";         // crash (software fault)
+    case ESP_RST_INT_WDT: return "INT_WDT";     // interrupt watchdog (software hang)
+    case ESP_RST_TASK_WDT: return "TASK_WDT";   // task watchdog (software hang)
+    case ESP_RST_WDT: return "WDT";             // other watchdog
+    case ESP_RST_DEEPSLEEP: return "DEEPSLEEP";
+    case ESP_RST_BROWNOUT: return "BROWNOUT";   // supply voltage dropped too low
+    case ESP_RST_SDIO: return "SDIO";
+    default: return "UNKNOWN";
+  }
+}
+#endif
 
 #if ROBOT_TURN_TEST_MODE
 // Turn-test lines go to Serial and, when enabled, to the WiFi log page.
@@ -108,6 +132,18 @@ void setup() {
   robot::wifiLogBegin();
   logger.setMirror(robot::wifiLogWrite);
   logger.note("WIFI_LOG AP=" ROBOT_WIFI_AP_SSID " page=http://192.168.4.1\n");
+#endif
+#ifdef ARDUINO_ARCH_ESP32
+  {
+    // First line of every run: why the previous run ended (e.g. RESET=BROWNOUT).
+    char boot[64];
+    snprintf(boot, sizeof boot, "BOOT RESET=%s\n", resetReasonName(esp_reset_reason()));
+#if ROBOT_TURN_TEST_MODE
+    out(boot);
+#else
+    logger.note(boot);
+#endif
+  }
 #endif
   sonar.begin();
   imu.begin(micros());  // calibrates inside the 5 s boot hold; a missing MPU never stops the robot
