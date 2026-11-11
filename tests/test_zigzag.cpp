@@ -3,7 +3,7 @@
 // second sweep flip and when lane 1 started at the edge of the room.
 // The REAL ZigzagDrive / RangeBank / BootDrive run against a point robot in an empty
 // rectangular room (x to the right, y forward at boot; yaw 0 = +y, left turn = positive yaw).
-// Forward 34 cm/s, reverse 25 cm/s, pivot 60 deg/s (measured ranges, simplified: no coast).
+// Forward 34 cm/s, reverse 35 cm/s (both measured), pivot 60 deg/s (simplified: no coast).
 #include "boot_drive.hpp"
 #include "range_bank.hpp"
 #include "yaw_tracker.hpp"
@@ -93,7 +93,7 @@ struct Rig {
     rate = 0;
     switch (last.motion) {
       case Motion::Forward: x += 34 * dt * std::cos(phi); y += 34 * dt * std::sin(phi); break;
-      case Motion::Reverse: x -= 25 * dt * std::cos(phi); y -= 25 * dt * std::sin(phi); break;
+      case Motion::Reverse: x -= 35 * dt * std::cos(phi); y -= 35 * dt * std::sin(phi); break;
       case Motion::TurnLeft: rate = 60; break;
       case Motion::TurnRight: rate = -60; break;
       default: break;

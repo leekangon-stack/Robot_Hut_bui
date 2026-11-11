@@ -67,10 +67,13 @@ constexpr float kZzFarWallSideCm = 35.0f;
 constexpr float kZzEscapeMaxCm = 40.0f;
 constexpr float kZzEscapeMarginCm = 5.0f;
 constexpr float kZzEscapeMaxDevDeg = 15.0f;
-// Speeds used to convert motor time to distance: forward measured 34 cm/s (2026-11-06);
-// reverse ASSUMED 27 cm/s (two 200 ms backups moved <= 11 cm, 2026-11-07) - to be measured.
+// Speeds used to convert motor time to distance: forward measured 34 cm/s (2026-11-06).
+// Reverse measured 35 cm/s (2026-11-11 dead-end floor log: 4 escape pulses of 200 ms moved
+// the front reading 15.1 -> 43.0 cm, +5.6/+8.1/+7.4/+6.8 cm, ~7 cm per pulse). Was ASSUMED
+// 27 cm/s: the code then believed 21.6 cm while the robot had backed ~28 cm, using up almost
+// all of the kZzEscapeMarginCm before the lane start.
 constexpr float kZzForwardCmPerS = 34.0f;
-constexpr float kZzReverseCmPerS = 27.0f;
+constexpr float kZzReverseCmPerS = 35.0f;
 constexpr float kZzTurnAbortCm = 3.0f;      // any echo this close during a pivot: hand over
 // The chassis is a 40 x 30 cm rectangle that pivots about the wheel axle 26 cm behind the
 // front: the front corners sweep a ~28 cm circle, i.e. they need ~13 cm free beside the body
