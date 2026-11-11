@@ -23,11 +23,17 @@ namespace robot {
 // Safety is unchanged: every motion goes through RangeBank::decide and the SafetyRuntime;
 // IR fault holds until reset.
 
-// Lanes run close to walls (a pivot in place needs no extra room for a round robot), so the
-// lane ends nearer than the 30 cm of the reactive mode. Front is sampled every ~195 ms, the
-// robot moves <= 6 cm between samples: it stops 9..15 cm from the obstacle.
-constexpr float kZzFrontStopCm = 18.0f;     // lane / shift: stop at this front distance
-constexpr float kZzFrontStartCm = 25.0f;    // a lane only starts with this much room ahead
+// Lanes run close to walls, so the lane ends nearer than the 30 cm of the reactive mode.
+// Front is sampled every ~195 ms (6.6 cm at 34 cm/s) and the robot brakes a few cm more.
+// v5 (2026-11-11): was 18 cm. Floor logs 2026-11-10/11: the stop was decided at a front reading
+// of 12..17 cm and the robot ended 5..8 cm from the wall (log 2 lane 8: 6.9 cm with the left
+// front corner at 3.0 cm; log 3: 5.3..8.2 cm; log 4: 5.6..6.7 cm), so almost every lane end
+// needed a backup. 22 cm -> it should end ~10..15 cm from the wall. (24 was proposed; the 2D
+// simulation then lost ~10 % coverage in the furnished room, below the reactive mode; 22 keeps
+// v4 coverage: empty 69.5 %, furnished 32.5 %, 4.5 x 3.5 m 72.3 %.)
+constexpr float kZzFrontStopCm = 22.0f;     // lane / shift: stop at this front distance
+// A lane only starts with this much room ahead (stop + 6 cm, as before: was 25 with stop 18).
+constexpr float kZzFrontStartCm = 28.0f;
 // Side sonars look forward-diagonally: driving parallel to a wall (lanes along it, the shift
 // along the end wall) they read ~1.4 x the gap + offset. Lower limits than the reactive 15 cm
 // let lanes and shifts run close to walls; front limits still stop any head-on approach.
@@ -36,7 +42,21 @@ constexpr float kZzShiftSideStopCm = 13.0f; // shift (end wall is ~25 cm beside 
 // Lane end closer than this: one short backup (200 ms, ~5 cm) before pivoting. Measured
 // 2026-11-07: lanes often end 9..10 cm from the wall and a pivot that close stalled once.
 constexpr float kZzReverseTriggerCm = 11.0f;
-constexpr float kZzShiftMinFrontCm = 28.0f; // sideways shift needs this much room ahead
+// Sideways shift needs this much room ahead (unchanged; 32 cost ~7 % coverage in the furnished
+// simulation because fewer shifts were tried).
+constexpr float kZzShiftMinFrontCm = 28.0f;
+// v5: a half turn (>= this many degrees) may go either way: it goes to the side whose diagonal
+// sonar reads more. Log 4 (2026-11-11, 59.8 s): a 178 deg turn always went left, the left
+// sonar dropped to 4.0 cm, the retry went left again (3.6 cm) while the right read 43..50 cm.
+// After a half turn got too close on its turning side, the following turns go the other way
+// round (in steps of at most 179 deg) until the next lane or shift starts.
+constexpr float kZzHalfTurnDeg = 170.0f;
+// v5: the last shift ended with the far wall closer than kZzShiftMinFrontCm, so the next shift
+// in this direction is impossible. If, at the end of the next lane, the side memory on the
+// sweep side also reads below this (diagonal 35 cm ~ 23 cm gap: that wall runs beside the
+// lane), the robot does not pivot toward it at all and flips / finishes at once.
+// Log 1 (2026-11-10): the pivot toward that wall was only stopped at 9.2 cm (TURN_TOO_CLOSE).
+constexpr float kZzFarWallSideCm = 35.0f;
 constexpr float kZzTurnAbortCm = 3.0f;      // any echo this close during a pivot: hand over
 // The chassis is a 40 x 30 cm rectangle that pivots about the wheel axle 26 cm behind the
 // front: the front corners sweep a ~28 cm circle, i.e. they need ~13 cm free beside the body
@@ -130,6 +150,8 @@ class ZigzagDrive {
   uint16_t turnTroubles() const { return turnTroubles_; }
   const char* lastHandOver() const { return handOverWhy_; }
   bool startedAtEdge() const { return startedAtEdge_; }
+  bool farWall() const { return farWall_; }
+  int8_t avoidTurnDir() const { return avoidTurnDir_; }
   float sideMemory(bool left) const;
   const TurnController& turn() const { return turn_; }
 
@@ -175,6 +197,9 @@ class ZigzagDrive {
   uint32_t laneTickUs_ = 0;
   bool laneForward_ = false;            // last LANE decision really drove forward
   bool startedAtEdge_ = false;
+  bool farWall_ = false;      // last shift ended at the far wall (see kZzFarWallSideCm)
+  bool halfTurn_ = false;     // the running turn started as a half turn
+  int8_t avoidTurnDir_ = 0;   // +1 / -1: turn the other way round (see kZzHalfTurnDeg)
   uint16_t pivotBlocked_ = 0;
   uint8_t flipsInRegion_ = 0;
   uint32_t fallbackMinUs_ = kZzFallbackMinUs;

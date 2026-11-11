@@ -149,19 +149,32 @@ Decision ZigzagDrive::startMotion(Motion m, uint32_t nowUs) {
 Decision ZigzagDrive::startTurn(float target, ZigStep next, float yaw, float rate,
                                 uint32_t nowUs) {
   const float l = ranges_.sample(0).cm, r = ranges_.sample(2).cm;
-  float delta = angleDiffDeg(target, yaw);
+  const float delta = angleDiffDeg(target, yaw);
+  halfTurn_ = false;
   if (std::fabs(delta) > kTurnToleranceDeg) {  // even a small pivot swings the front corners
     const bool leftOk = l >= kZzPivotNowCm, rightOk = r >= kZzPivotNowCm;
-    const bool left = delta > 0;
+    const bool shortLeft = delta > 0;
+    bool left = shortLeft;
+    halfTurn_ = std::fabs(delta) >= kZzHalfTurnDeg;
+    if (halfTurn_) {
+      // A half turn can go either way: toward the side with more room.
+      if (leftOk && rightOk) left = l >= r;
+      else if (leftOk != rightOk) left = leftOk;
+    }
+    // A half turn just got too close on this side: go the other way round.
+    if (avoidTurnDir_ != 0 && (left ? 1 : -1) == avoidTurnDir_ && (left ? rightOk : leftOk))
+      left = !left;
     if (!(left ? leftOk : rightOk)) {
-      // A half turn can go either way; anything else needs that side.
-      if (std::fabs(delta) >= 170.0f && (left ? rightOk : leftOk)) {
-        target = norm(yaw + (left ? -179.0f : 179.0f));
-        delta = angleDiffDeg(target, yaw);
-      } else {
-        ++pivotBlocked_;
-        return handOver("NO_PIVOT_ROOM", nowUs);
-      }
+      ++pivotBlocked_;
+      return handOver("NO_PIVOT_ROOM", nowUs);
+    }
+    if (left != shortLeft || halfTurn_) {
+      // Turn the chosen way, at most 179 deg at once (TurnController takes the short way);
+      // the next step (LaneStart / ShiftAssess) re-aims for the rest.
+      float want = left == shortLeft ? delta : delta + (left ? 360.0f : -360.0f);
+      if (want > 179.0f) want = 179.0f;
+      if (want < -179.0f) want = -179.0f;
+      target = norm(yaw + want);
     }
   }
   turnTarget_ = target;
@@ -179,6 +192,7 @@ bool ZigzagDrive::flipSweep() {
   if (startedAtEdge_) return false;  // lane 1 ran along the far-side wall: nothing to sweep back
   if (++flipsInRegion_ >= kZzFlipsPerRegion) return false;
   flippedThisEnd_ = true;
+  farWall_ = false;  // that wall is behind the new sweep direction
   sweepHeading_ = norm(sweepHeading_ + 180.0f);
   return true;
 }
@@ -210,6 +224,8 @@ Decision ZigzagDrive::handOver(const char* why, uint32_t nowUs, uint32_t minUs) 
   fallbackMinUs_ = minUs;
   flipsInRegion_ = 0;
   startedAtEdge_ = false;
+  farWall_ = false;
+  avoidTurnDir_ = 0;
   ++fallbacks_;
   phase_ = ZigPhase::Fallback;
   fallbackUs_ = nowUs;
@@ -363,6 +379,8 @@ Decision ZigzagDrive::tick(bool irFault, uint32_t nowUs, ImuStatus imu, float ya
       for (uint8_t ch = 0; ch < 3; ++ch) {
         const float limit = ch == turnSide ? kZzPivotAbortCm : kZzTurnAbortCm;
         if (after(ch) && ranges_.sample(ch).cm <= limit) {
+          // A half turn too close on its turning side: the retry goes the other way round.
+          if (ch == turnSide && halfTurn_) avoidTurnDir_ = turn_.direction();
           turn_.abort();
           return turnTrouble("TURN_TOO_CLOSE", nowUs);
         }
@@ -401,6 +419,7 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
         blockedStarts_ = 0;
         reverses_ = 0;
         flippedThisEnd_ = false;
+        avoidTurnDir_ = 0;
         phase_ = ZigPhase::Lane;
         laneTickUs_ = nowUs;
         const Decision d = startMotion(Motion::Forward, nowUs);
@@ -426,7 +445,11 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
       // End of lane 1 with a wall right beside the far side of the sweep: the robot started at
       // the edge of the room, so the first blocked sweep direction means the room is swept.
       if (lanes_ == 1 && regions_ == 1 && !room(!toLeft)) startedAtEdge_ = true;
-      if (!room(toLeft)) {
+      // The last shift ended at the far wall and that wall runs beside this lane: no shift is
+      // possible in this direction, so do not pivot toward it (see kZzFarWallSideCm).
+      const bool farWallHere = farWall_ && sideMemory(toLeft) < kZzFarWallSideCm;
+      farWall_ = false;
+      if (!room(toLeft) || farWallHere) {
         ++pivotBlocked_;
         // A wall right beside us on the sweep side: the room ends there, sweep back.
         if (!flippedThisEnd_ && room(!toLeft)) {
@@ -444,6 +467,7 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
         return startTurn(sweepHeading_, ZigStep::ShiftAssess, yaw, 0, nowUs);
       }
       if (c >= kZzShiftMinFrontCm && l > kZzShiftSideStopCm && r > kZzShiftSideStopCm) {
+        avoidTurnDir_ = 0;
         phase_ = ZigPhase::Shift;
         return startMotion(Motion::Forward, nowUs);
       }
@@ -456,6 +480,8 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
       return handOver("SWEEP_BLOCKED", nowUs);
     }
     case ZigStep::AfterShift: {
+      // Still facing the sweep direction: is there room for one more shift after this lane?
+      farWall_ = c < kZzShiftMinFrontCm;
       laneHeading_ = norm(laneHeading_ + 180.0f);
       ++lanes_;
       forgetSides();  // a new lane: the walls beside it are new

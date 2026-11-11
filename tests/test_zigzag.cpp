@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 using namespace robot;
 
 static void check(bool ok, const char* message) {
@@ -21,9 +22,12 @@ static void check(bool ok, const char* message) {
 namespace {
 constexpr float kPi = 3.14159265f;
 
+struct Post { float x, y, r; };
 struct Room {
   float w = 200, h = 200;
-  // Distance from (x, y) along math angle phi (deg, 0 = +x) to the walls, clipped at 200 cm.
+  std::vector<Post> posts;
+  // Distance from (x, y) along math angle phi (deg, 0 = +x) to the walls / posts, clipped at
+  // 200 cm.
   float ray(float x, float y, float phi) const {
     const float dx = std::cos(phi * kPi / 180.0f), dy = std::sin(phi * kPi / 180.0f);
     float t = 200;
@@ -31,6 +35,14 @@ struct Room {
     if (dx < -1e-4f) t = std::fmin(t, -x / dx);
     if (dy > 1e-4f) t = std::fmin(t, (h - y) / dy);
     if (dy < -1e-4f) t = std::fmin(t, -y / dy);
+    for (const auto& p : posts) {  // ray / circle
+      const float ox = x - p.x, oy = y - p.y;
+      const float b = ox * dx + oy * dy, c = ox * ox + oy * oy - p.r * p.r;
+      const float disc = b * b - c;
+      if (disc < 0) continue;
+      const float hit = -b - std::sqrt(disc);
+      if (hit > 0) t = std::fmin(t, hit);
+    }
     return t < 2 ? 2 : t;
   }
 };
@@ -204,7 +216,81 @@ int main() {
     check(r.zig.flips() == 1 && std::strcmp(r.zig.lastHandOver(), "EDGE_DONE") == 0,
           "DONE at the first blocked sweep direction (no sweeping back)");
     check(r.x > 100, "it swept across to the far wall first");
+    // v5 C3: the last shift ended at the far wall, so the last lane end does not pivot toward
+    // it (log 1, 2026-11-10: that pivot was stopped at 9.2 cm).
+    check(std::fabs(angleDiffDeg(r.yaw, r.zig.laneHeadingDeg())) <= kZzAimDeg + kTurnToleranceDeg,
+          "C3: DONE without pivoting toward the far wall");
+    check(r.zig.turnTroubles() == 0, "C3: no pivot got too close");
   }
-  std::puts("PASS: zigzag v4 (side memory through realign, MPU recalibration wait, 8 deg realign,"
-            " DONE after 2nd flip / edge start, IR in DONE)");
+  {  // v5 C3 without an edge start: at the far wall the sweep flips at the lane end, without
+     // first pivoting toward the wall.
+    Rig r;
+    r.room.w = 150; r.room.h = 160;
+    r.x = 60; r.y = 30;
+    float yawAtFlip = 999;
+    check(r.runUntil(240000, [&] {
+      if (r.zig.flips() == 1) { yawAtFlip = r.yaw; return true; }
+      return false;
+    }), "C3: first flip at the far wall");
+    check(std::fabs(angleDiffDeg(yawAtFlip, r.zig.laneHeadingDeg())) <=
+              kZzAimDeg + kTurnToleranceDeg,
+          "C3: flipped at the lane end, still facing the lane (no pivot toward the far wall)");
+    check(r.x > 110, "C3: that was the far (right) wall");
+  }
+  {  // v5 C2: a lane ends with the front reading at most kZzFrontStopCm (was 18 cm).
+    Rig r;
+    r.room.w = 300; r.room.h = 200;
+    r.x = 150; r.y = 30;
+    check(r.runUntil(10000, [&] { return r.zig.step() == ZigStep::EndAssess; }), "C2: lane ends");
+    const float front = r.sonar(1);
+    check(front <= kZzFrontStopCm + 0.5f && front >= kZzFrontStopCm - 8.0f,
+          "C2: stops 14..22 cm from the wall (one sonar period at 34 cm/s, no braking in the rig)");
+    check(front > kZzReverseTriggerCm, "C2: no backup needed at this lane end");
+  }
+  {  // v5 C1 (log 4, 2026-11-11, 59.8 s): at the lane end beside the end wall the shift is
+     // blocked and the sweep flips: a half turn. It must go to the side with more room (here
+     // right, away from the end wall); the old code always went left.
+    Rig r;
+    r.room.w = 200; r.room.h = 150;
+    r.x = 175; r.y = 30;  // right wall 25 cm away: room to pivot right, no room to shift right
+    check(r.runUntil(20000, [&] { return r.zig.flips() == 1; }), "C1: shift blocked -> flip");
+    check(r.zig.phase() == ZigPhase::Turn, "C1: half turn started");
+    check(std::fabs(angleDiffDeg(r.zig.sweepHeadingDeg(), 90.0f)) < 1.0f, "C1: sweep now left");
+    check(r.sonar(2) > r.sonar(0), "C1: (setup) the right diagonal reads more than the left");
+    check(r.last.motion == Motion::TurnRight, "C1: half turn goes right, toward more room");
+    check(r.runUntil(15000, [&] { return r.zig.phase() == ZigPhase::Shift; }),
+          "C1: shift starts after the half turn");
+    check(std::fabs(angleDiffDeg(r.yaw, 90.0f)) <= kZzAimDeg + kTurnToleranceDeg,
+          "C1: facing the new sweep direction");
+  }
+  {  // v5 C1 retry: the half turn gets too close on its turning side (a post behind the right
+     // corner, only reached while pivoting) -> back off, then turn the other way round.
+    Rig r;
+    r.room.w = 200; r.room.h = 150;
+    r.x = 175; r.y = 30;
+    check(r.runUntil(20000, [&] { return r.zig.flips() == 1; }), "C1 retry: flip");
+    const float phi = (90.0f + r.yaw - 120.0f) * kPi / 180.0f;  // behind, to the right
+    r.room.posts.push_back({r.x + 9.0f * std::cos(phi), r.y + 9.0f * std::sin(phi), 2.5f});
+    check(r.runUntil(5000, [&] { return r.zig.turnTroubles() == 1; }),
+          "C1 retry: half turn too close on the right");
+    check(r.zig.avoidTurnDir() == -1, "C1 retry: avoid turning right");
+    Motion next = Motion::Stop;
+    r.runUntil(5000, [&] {
+      if (r.zig.phase() == ZigPhase::Turn &&
+          (r.last.motion == Motion::TurnLeft || r.last.motion == Motion::TurnRight)) {
+        next = r.last.motion;
+        return true;
+      }
+      return false;
+    });
+    check(next == Motion::TurnLeft, "C1 retry: the retry turns left (the other way round)");
+    check(r.runUntil(20000, [&] { return r.zig.phase() == ZigPhase::Shift; }),
+          "C1 retry: reaches the sweep heading and shifts");
+    check(std::fabs(angleDiffDeg(r.yaw, 90.0f)) <= kZzAimDeg + kTurnToleranceDeg,
+          "C1 retry: facing the sweep direction");
+    check(r.zig.fallbacks() == 0 && r.zig.turnTroubles() == 1, "C1 retry: no further trouble");
+  }
+  std::puts("PASS: zigzag v4/v5 (side memory through realign, MPU recalibration wait, 8 deg"
+            " realign, DONE after 2nd flip / edge start, IR in DONE, front stop, half-turn side"
+            " and retry, far wall without pivot)");
 }
