@@ -1,4 +1,52 @@
-# Robot ESP32-S3 — autonomy-v4
+# Robot ESP32-S3 CV05 — bản v1.0 (zigzag + né phản xạ)
+
+Cập nhật 14/11/2026. Robot tự đi phủ sàn theo làn zigzag bằng MPU6050 và 3 siêu âm, tự dừng khi xong. Phần né vật cản phản xạ (autonomy-v4, mô tả ở nửa dưới tài liệu này) vẫn còn nguyên và được dùng làm dự phòng.
+
+## Robot làm gì từ lúc bật nguồn
+
+| Giai đoạn | Hành vi |
+|---|---|
+| Bật nguồn | Đứng yên ~5 giây để hiệu chuẩn MPU6050 (hỏng thì thử lại, tối đa 3 lần). Dòng log đầu tiên `BOOT RESET=...` cho biết lý do lần khởi động này (`BROWNOUT` = sụt nguồn). |
+| Chạy làn | Chạy thẳng, dừng khi phía trước còn 22 cm. Lệch hướng 8° thì dừng và quay lại đúng hướng làn. |
+| Chuyển làn | Quay 90°, tiến ngang một đoạn (`kZzShiftUs`), quay tiếp về làn ngược chiều. Không quay về phía tường bên đã thấy trong 60 cm vừa đi. |
+| Chỗ hẹp, ngõ cụt | Lùi thẳng theo đường vừa đi (tối đa 40 cm) tới khi đủ chỗ quay; hết cách thì giao cho né phản xạ. |
+| Hết một vùng | Đi lang thang sang vùng khác; sau 3 vùng thì `DONE`. |
+| Kẹt (`NO_MOTION`) | Lệnh tiến mà siêu âm giữa (đang đọc ≤ 60 cm) không đổi 8 cm trong 2 giây: dừng, lùi một nhịp 200 ms, thử lại làn. Kẹt 3 lần liền thì `DONE`. |
+| Hết giờ (`TIME_LIMIT`) | Sau `ROBOT_MAX_RUN_MIN` phút (mặc định 15) kể từ lúc bật nguồn thì `DONE`. |
+| `DONE` | Động cơ dừng hẳn tới khi RESET. Dòng `ZZ ... phase=DONE why=...` cho biết lý do: `REGION_DONE`, `EDGE_DONE`, `NO_MOTION`, `TIME_LIMIT`. |
+| IR không thấy sàn | Dừng giữ lỗi tới khi RESET, ở mọi giai đoạn kể cả `DONE`. |
+| MPU6050 hỏng | Chỉ né phản xạ (không zigzag). |
+
+Giới hạn cần biết:
+
+- `NO_MOTION` chỉ phát hiện khi có vật trong 60 cm phía trước. Kẹt giữa phòng trống (không có gì trong 60 cm) thì robot không biết, vì không có encoder bánh.
+- Ngưỡng `NO_MOTION` và giới hạn 15 phút là số tính toán, chưa đo trên sàn.
+- Robot không đo được điện áp pin, không có bản đồ, không quay về chỗ sạc, không điều khiển từ xa.
+- Không có cảm biến phía sau: lùi luôn là chuyển động mù có giới hạn thời gian.
+
+## Cấu hình (`include/robot_mode.hpp`)
+
+| Tên | Mặc định | Ý nghĩa |
+|---|---|---|
+| `ROBOT_ZIGZAG_MODE` | 1 | 1 = zigzag, 0 = chỉ né phản xạ |
+| `ROBOT_MAX_RUN_MIN` | 15 | Số phút chạy tối đa (0 = không giới hạn, tối đa 70) |
+| `ROBOT_WIFI_LOG` | 1 | 1 = phát WiFi `Robot-CV05` (mật khẩu `robotcv05`), xem log ở http://192.168.4.1; 0 = tắt WiFi |
+| `ROBOT_TURN_TEST_MODE` | 0 | 1 = chỉ đo quay 10 trái + 10 phải |
+
+## Kiểm tra trước khi nạp
+
+1. `python tests/run_tests.py`
+2. `python tests/run_imu_tests.py` (có mô phỏng 2D zigzag; phải `bumpF=0 bumpR=0 bumpT=0/..` và `stall=0` ở các kịch bản siêu âm 45°)
+3. Build: `& "$env:USERPROFILE\.platformio\penv\Scripts\platformio.exe" run`
+4. Nạp: thêm `-t upload`. Kê bánh khi nạp vì robot tự chạy sau 5 giây.
+
+## Nghiệm thu trên sàn (chưa làm với v1.0)
+
+- Phòng trống, sát tường, ngõ cụt: mỗi kịch bản ≥ 5 phút, không va chạm, không `BOOT RESET=BROWNOUT`, kết thúc bằng `DONE`.
+- Chặn bánh bằng tay khi robot cách tường 30–50 cm: phải thấy `why=NO_MOTION` sau ~2 giây, robot lùi một nhịp rồi thử lại.
+- So sánh số lần `NO_RISE` khi `ROBOT_WIFI_LOG` 1 và 0.
+
+# Chế độ né phản xạ (autonomy-v4, dùng làm dự phòng)
 
 Cập nhật 04/11/2026. Firmware vận hành tự động: **bật nguồn → kiểm tra 5 giây → tiến → gặp vật thì dừng và quay (chỉ lùi khi quá sát) → tiếp tục đi**. Không cần lệnh Serial hoặc RESET sau mỗi lần tránh vật. Bản cập nhật này (quay trước lùi sau, tự thoát khóa sát bên) chưa được thử trên robot thật tại thời điểm viết tài liệu.
 

@@ -124,6 +124,7 @@ void setup() {
   safety.begin();
   drive.begin(micros());
 #if ROBOT_ZIGZAG_MODE && !ROBOT_TURN_TEST_MODE
+  zig.setMaxRunUs(static_cast<uint32_t>(ROBOT_MAX_RUN_MIN) * 60000000UL);
   zig.begin(micros());
 #endif
   Serial.begin(115200);
@@ -195,10 +196,10 @@ void loop() {
       snprintf(imuText, sizeof imuText, " imu=%s%u/%u", robot::imuStatusName(imu.status()),
                static_cast<unsigned>(imu.calibrationAttempt()),
                static_cast<unsigned>(robot::kImuMaxCalAttempts));
-    char line[192];
+    char line[224];
     const int n = snprintf(line, sizeof line,
                            "ZZ t=%lu phase=%s next=%s lane=%u heading=%.1f sweep=%.1f yaw=%.1f "
-                           "realign=%u flips=%u trouble=%u fallback=%u%s%s%s\n",
+                           "realign=%u flips=%u trouble=%u fallback=%u stall=%u%s%s%s\n",
                            static_cast<unsigned long>(millis()), robot::zigPhaseName(zig.phase()),
                            robot::zigStepName(zig.step()), static_cast<unsigned>(zig.lanes()),
                            static_cast<double>(zig.laneHeadingDeg()),
@@ -206,6 +207,7 @@ void loop() {
                            static_cast<unsigned>(zig.realigns()), static_cast<unsigned>(zig.flips()),
                            static_cast<unsigned>(zig.turnTroubles()),
                            static_cast<unsigned>(zig.fallbacks()),
+                           static_cast<unsigned>(zig.stalls()),
                            zig.lastHandOver()[0] ? " why=" : "", zig.lastHandOver(), imuText);
     // Sent whole by the status logger (never blocks, never mixed into another line).
     if (n > 0 && logger.note(line)) {

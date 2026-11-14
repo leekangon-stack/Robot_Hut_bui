@@ -54,3 +54,14 @@
 #ifndef ROBOT_WIFI_TX_QDBM
 #define ROBOT_WIFI_TX_QDBM 34            // 8.5 dBm, plenty for one room
 #endif
+
+// ROBOT_MAX_RUN_MIN (zigzag mode only)
+//   Minutes after power-on at which the robot stops for good (ZZ line: phase=DONE
+//   why=TIME_LIMIT; reset to run again). 0 = no limit. At most 70 (micros() wraps at 71 min).
+//   15 is an assumed safe value for the 3S 2200 mAh pack: the robot cannot measure its battery.
+#ifndef ROBOT_MAX_RUN_MIN
+#define ROBOT_MAX_RUN_MIN 15
+#endif
+#if ROBOT_MAX_RUN_MIN < 0 || ROBOT_MAX_RUN_MIN > 70
+#error "ROBOT_MAX_RUN_MIN must be 0..70"
+#endif

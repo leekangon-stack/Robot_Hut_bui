@@ -48,7 +48,7 @@ class StatusLogger {
   uint32_t snapshotUs_ = 0;
   char pending_[320]{};
   std::size_t length_ = 0, sent_ = 0;
-  char notes_[4][192]{};
+  char notes_[4][224]{};
   uint8_t noteHead_ = 0, noteCount_ = 0;
   Mirror mirror_ = nullptr;
 };

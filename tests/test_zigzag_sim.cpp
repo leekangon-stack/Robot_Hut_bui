@@ -94,7 +94,7 @@ struct Result {
   uint32_t doneAtMs = 0;                // 0 = never reached DONE
   float distance = 0;
   uint32_t longestStillMs = 0;
-  uint16_t lanes = 0, fallbacks = 0, realigns = 0, flips = 0;
+  uint16_t lanes = 0, fallbacks = 0, realigns = 0, flips = 0, stalls = 0;
   std::string lastHandOver;
 };
 
@@ -301,6 +301,7 @@ Result run(const Config& cfg, const char* ppm = nullptr, bool trace = false) {
   res.coverage = 100.0f * static_cast<float>(covered) / static_cast<float>(free);
   res.lanes = zig.lanes(); res.fallbacks = zig.fallbacks(); res.realigns = zig.realigns();
   res.flips = zig.flips(); res.lastHandOver = zig.lastHandOver();
+  res.stalls = zig.stalls();
   if (ppm) {
     FILE* f = std::fopen(ppm, "wb");
     if (f) {
@@ -321,12 +322,12 @@ void print(const Config& c, const Result& r) {
   char doneText[24] = "";
   if (r.doneAtMs) std::snprintf(doneText, sizeof doneText, " DONE@%.0fs", static_cast<double>(r.doneAtMs) / 1000.0);
   std::printf("%-34s %-8s 2min=%5.1f%% 4min=%5.1f%% end=%5.1f%%  bumpF=%u bumpR=%u bumpT=%u/%u  dist=%5.1fm  still_max=%4.1fs  "
-              "lanes=%u realign=%u flips=%u fallback=%u%s%s%s\n",
+              "lanes=%u realign=%u flips=%u fallback=%u stall=%u%s%s%s\n",
               c.name, c.zigzag ? "ZIGZAG" : "REACTIVE", static_cast<double>(r.cov2),
               static_cast<double>(r.cov4), static_cast<double>(r.coverage),
               r.bumpsForward, r.bumpsReverse, r.bumpsTurn, r.bumpsTurnFallback, static_cast<double>(r.distance / 100.0f),
               static_cast<double>(r.longestStillMs) / 1000.0, r.lanes, r.realigns, r.flips,
-              r.fallbacks, (r.fallbacks || r.doneAtMs) ? " last=" : "",
+              r.fallbacks, r.stalls, (r.fallbacks || r.doneAtMs) ? " last=" : "",
               (r.fallbacks || r.doneAtMs) ? r.lastHandOver.c_str() : "", doneText);
 }
 
@@ -436,6 +437,8 @@ int main() {
     check(p.second.movedWhenDone == 0, "DONE keeps the motors stopped");
     if (p.first.sideMountDeg != 45) continue;  // +-90 deg: informational only (see below)
     check(p.second.bumpsForward == 0, "no forward collisions");
+    // v1.0: the simulated robot always moves when told to, so NO_MOTION must never fire.
+    check(p.second.stalls == 0, "no false NO_MOTION while the robot really moves");
     // v5.1: the dead-end escape backs out blind (no rear sonar): it must never hit anything.
     check(p.second.bumpsReverse == 0, "no collisions while reversing");
     check(p.second.bumpsTurn == 0, "zigzag never hits anything while pivoting");

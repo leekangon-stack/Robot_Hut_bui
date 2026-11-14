@@ -262,6 +262,7 @@ Decision ZigzagDrive::turnTrouble(const char* why, uint32_t nowUs) {
 
 Decision ZigzagDrive::handOver(const char* why, uint32_t nowUs, uint32_t minUs) {
   handOverWhy_ = why;
+  stallBackOff_ = false;
   fallbackMinUs_ = minUs;
   flipsInRegion_ = 0;
   startedAtEdge_ = false;
@@ -292,6 +293,57 @@ Decision ZigzagDrive::finish(const char* why) {
 
 Decision ZigzagDrive::tick(bool irFault, uint32_t nowUs, ImuStatus imu, float yaw, float rate) {
   if (!initialized_) begin(nowUs);
+  // Run time limit (an IR fault keeps its priority: plan() latches FAULT_HELD).
+  if (!irFault && phase_ != ZigPhase::FaultHeld && phase_ != ZigPhase::Done && maxRunUs_ != 0 &&
+      nowUs - bootUs_ >= maxRunUs_)
+    return finish("TIME_LIMIT");
+  return watchStall(plan(irFault, nowUs, imu, yaw, rate), nowUs);
+}
+
+Decision ZigzagDrive::watchStall(Decision d, uint32_t nowUs) {
+  const bool wasForward = stallForward_;
+  uint32_t dt = nowUs - stallTickUs_;
+  stallTickUs_ = nowUs;
+  stallForward_ = false;
+  if (phase_ == ZigPhase::Boot || phase_ == ZigPhase::Done || phase_ == ZigPhase::FaultHeld ||
+      (d.motion != Motion::Forward && d.motion != Motion::Stop)) {
+    stallBaseCm_ = -1;  // a pivot / reverse changes what the front sonar looks at
+    stallUs_ = 0;
+    return d;
+  }
+  if (d.motion != Motion::Forward) return d;  // standing: the window just pauses
+  stallForward_ = true;
+  const float c = ranges_.sample(1).cm;
+  if (c > kZzStallMaxFrontCm) {
+    stallBaseCm_ = -1;
+    stallUs_ = 0;
+    return d;
+  }
+  if (stallBaseCm_ < 0 || std::fabs(c - stallBaseCm_) >= kZzStallProgressCm) {
+    stallBaseCm_ = c;  // moved (or first reading in the band): measure from here
+    stallUs_ = 0;
+    return d;
+  }
+  if (!wasForward) dt = 0;
+  if (dt > kZzMaxForwardStepUs) dt = kZzMaxForwardStepUs;
+  stallUs_ += dt;
+  if (stallUs_ < kZzStallUs) return d;
+  // Stuck.
+  stallBaseCm_ = -1;
+  stallUs_ = 0;
+  stallForward_ = false;
+  ++stallsTotal_;
+  handOverWhy_ = "NO_MOTION";
+  if (++stalls_ >= kZzMaxStalls) return finish("NO_MOTION");
+  if (phase_ == ZigPhase::Lane) {
+    stallBackOff_ = true;  // stop first, then back off one pulse and start the lane again
+    return settle(ZigStep::LaneStart, nowUs);
+  }
+  if (phase_ == ZigPhase::Shift) return settle(ZigStep::AfterShift, nowUs);
+  return stop(StopReason::Settling);  // reactive mode: one tick stopped, it plans on by itself
+}
+
+Decision ZigzagDrive::plan(bool irFault, uint32_t nowUs, ImuStatus imu, float yaw, float rate) {
   const bool imuOk = imu == ImuStatus::Ready;
   if (phase_ == ZigPhase::FaultHeld || irFault) {
     if (turn_.active()) turn_.abort();
@@ -386,8 +438,10 @@ Decision ZigzagDrive::tick(bool irFault, uint32_t nowUs, ImuStatus imu, float ya
       ageSides(laneForward_, nowUs);
       laneForward_ = false;
       rememberSides(l, c, r);
-      if (c <= kZzFrontStopCm || l <= kZzSideStopCm || r <= kZzSideStopCm)
+      if (c <= kZzFrontStopCm || l <= kZzSideStopCm || r <= kZzSideStopCm) {
+        if (c <= kZzFrontStopCm) stalls_ = 0;  // the lane reached its end: the robot does move
         return settle(ZigStep::EndAssess, nowUs);
+      }
       const float dev = angleDiffDeg(yaw, laneHeading_);
       if (std::fabs(dev) > kZzRealignDeg) {
         // Stop, re-aim exactly at the lane heading, continue the same lane (memory kept).
@@ -449,8 +503,17 @@ Decision ZigzagDrive::tick(bool irFault, uint32_t nowUs, ImuStatus imu, float ya
 Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t nowUs) {
   if (realignPending_) {
     realignPending_ = false;
+    stallBackOff_ = false;
     motionUs_ = nowUs;
     return startTurn(turnTarget_, ZigStep::LaneStart, yaw, 0, nowUs);
+  }
+  if (stallBackOff_) {
+    // NO_MOTION in a lane: the same bounded 200 ms reverse pulse as a lane-end backup, over
+    // floor the robot just drove on; then the lane start is assessed again.
+    stallBackOff_ = false;
+    reverseNext_ = ZigStep::LaneStart;
+    phase_ = ZigPhase::Reverse;
+    return startMotion(Motion::Reverse, nowUs);
   }
   switch (step_) {
     case ZigStep::LaneStart: {

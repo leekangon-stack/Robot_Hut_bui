@@ -76,6 +76,10 @@ struct Rig {
   uint32_t now = 0;
   ImuStatus imu = ImuStatus::Ready;
   bool ir = false;
+  // NO_MOTION tests: the robot cannot drive forward past y = blockY (an object below the sonar
+  // beam, a cable); dead = the motors do not move it at all (battery / wire).
+  float blockY = 1e9f;
+  bool dead = false;
   Decision last{Motion::Stop, StopReason::BootWait};
   float sonar(uint8_t ch) const {
     const float phi = 90.0f + yaw + (ch == 0 ? 45.0f : ch == 2 ? -45.0f : 0.0f);
@@ -91,8 +95,12 @@ struct Rig {
     const float dt = 0.001f;
     const float phi = (90.0f + yaw) * kPi / 180.0f;
     rate = 0;
-    switch (last.motion) {
-      case Motion::Forward: x += 34 * dt * std::cos(phi); y += 34 * dt * std::sin(phi); break;
+    switch (dead ? Motion::Stop : last.motion) {
+      case Motion::Forward:
+        x += 34 * dt * std::cos(phi);
+        y += 34 * dt * std::sin(phi);
+        if (y > blockY) y = blockY;
+        break;
       case Motion::Reverse: x -= 35 * dt * std::cos(phi); y -= 35 * dt * std::sin(phi); break;
       case Motion::TurnLeft: rate = 60; break;
       case Motion::TurnRight: rate = -60; break;
@@ -386,6 +394,85 @@ int main() {
     check(r.zig.sideMemory(true) >= kZzPivotSideCm && r.zig.sideMemory(false) >= kZzPivotSideCm,
           "v5.2: end wall not taken for a side wall");
   }
+  {  // v1.0 NO_MOTION: an object the sonars do not see stops the robot with the front at 50 cm.
+     // Each stall: stop, one reverse pulse, lane again; the 3rd stall in a row: DONE.
+    Rig r;
+    r.room.w = 300; r.room.h = 300;
+    r.x = 150; r.y = 30;
+    r.blockY = 250;  // front wall then reads 50 cm
+    check(r.runUntil(8000, [&] { return r.zig.phase() == ZigPhase::Lane; }), "stall: lane starts");
+    check(r.runUntil(12000, [&] { return r.zig.stalls() == 1; }), "stall: 1st NO_MOTION");
+    check(r.last.motion == Motion::Stop && r.zig.phase() == ZigPhase::Settle,
+          "stall: the robot stops first");
+    check(std::strcmp(r.zig.lastHandOver(), "NO_MOTION") == 0, "stall: why=NO_MOTION");
+    check(r.runUntil(2000, [&] { return r.last.motion == Motion::Reverse; }),
+          "stall: then backs off");
+    check(r.zig.motionBounded(), "stall: the reverse pulse is a bounded motion");
+    check(r.runUntil(3000, [&] { return r.zig.phase() == ZigPhase::Lane; }),
+          "stall: the lane is tried again");
+    check(r.y < 250 - 5, "stall: backed off ~7 cm");
+    check(r.runUntil(20000, [&] { return r.zig.phase() == ZigPhase::Done; }),
+          "stall: 3rd NO_MOTION in a row -> DONE");
+    check(r.zig.stalls() == kZzMaxStalls, "stall: exactly 3 stalls");
+    check(std::strcmp(r.zig.lastHandOver(), "NO_MOTION") == 0, "stall: DONE why=NO_MOTION");
+    bool moved = false;
+    r.runUntil(5000, [&] { if (r.last.motion != Motion::Stop) moved = true; return false; });
+    check(!moved, "stall: DONE keeps the motors stopped");
+    r.ir = true;
+    r.tick();
+    check(r.zig.phase() == ZigPhase::FaultHeld, "stall: IR fault still latches after DONE");
+  }
+  {  // v1.0 NO_MOTION: the motors do not move the robot at all (battery / wire), front 40 cm.
+    Rig r;
+    r.room.w = 300; r.room.h = 300;
+    r.x = 150; r.y = 260;
+    r.dead = true;
+    check(r.runUntil(30000, [&] { return r.zig.phase() == ZigPhase::Done; }),
+          "dead motors: DONE");
+    check(std::strcmp(r.zig.lastHandOver(), "NO_MOTION") == 0, "dead motors: why=NO_MOTION");
+  }
+  {  // v1.0 NO_MOTION: stuck once, then free again: the lane finishes and the count starts over.
+    Rig r;
+    r.room.w = 300; r.room.h = 300;
+    r.x = 150; r.y = 30;
+    r.blockY = 250;
+    check(r.runUntil(20000, [&] { return r.zig.stalls() == 1; }), "one stall");
+    r.blockY = 1e9f;
+    check(r.runUntil(10000, [&] { return r.zig.step() == ZigStep::EndAssess; }),
+          "one stall: the lane then reaches its end");
+    check(r.runUntil(60000, [&] { return r.zig.lanes() >= 4; }), "one stall: lanes go on");
+    check(r.zig.stalls() == 1 && r.zig.phase() != ZigPhase::Done, "one stall: no DONE");
+  }
+  {  // v1.0 NO_MOTION must not fire in normal driving (whole region swept, no stall counted).
+    Rig r;
+    r.room.w = 200; r.room.h = 200;
+    check(r.runUntil(240000, [&] { return r.zig.phase() == ZigPhase::Done; }) ||
+              r.zig.lanes() >= 6, "normal run sweeps on");
+    check(r.zig.stalls() == 0, "normal run: no NO_MOTION");
+  }
+  {  // v1.0 run time limit: DONE (TIME_LIMIT) at the limit, also out of the middle of a lane.
+    check(kZzMaxRunUs == 900000000UL, "default run time limit is 15 min");
+    Rig r;
+    r.room.w = 300; r.room.h = 400;
+    r.x = 150; r.y = 30;
+    r.zig.setMaxRunUs(7000000u);
+    r.runUntil(6900, [] { return false; });
+    check(r.zig.phase() == ZigPhase::Lane, "limit: lane runs before the limit");
+    check(r.runUntil(200, [&] { return r.zig.phase() == ZigPhase::Done; }), "limit: DONE at 7 s");
+    check(r.now <= 7002000u && r.last.motion == Motion::Stop, "limit: stopped on time");
+    check(std::strcmp(r.zig.lastHandOver(), "TIME_LIMIT") == 0, "limit: why=TIME_LIMIT");
+    r.ir = true;
+    r.tick();
+    check(r.zig.phase() == ZigPhase::FaultHeld, "limit: IR fault still latches");
+  }
+  {  // v1.0 run time limit off (0): keeps running.
+    Rig r;
+    r.room.w = 300; r.room.h = 400;
+    r.zig.setMaxRunUs(0);
+    r.runUntil(20000, [] { return false; });
+    check(r.zig.phase() != ZigPhase::Done, "limit 0: no TIME_LIMIT");
+  }
+  std::puts("PASS: zigzag v1.0 (NO_MOTION: back off and retry, DONE after 3; run time limit)");
   std::puts("PASS: zigzag v4/v5 (side memory through realign, MPU recalibration wait, 8 deg"
             " realign, DONE after 2nd flip / edge start, IR in DONE, front stop, half-turn side"
             " and retry, far wall without pivot)");

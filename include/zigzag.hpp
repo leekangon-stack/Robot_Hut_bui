@@ -139,6 +139,30 @@ constexpr uint16_t kZzDoneRegions = 3;
 constexpr uint32_t kZzExploreUs = 12000000UL;
 constexpr uint32_t kZzBootHoldUs = 5000000UL;
 constexpr uint32_t kZzSensorRetryUs = 1000000UL;
+// v1.0 (2026-11-14): NO_MOTION. The motors are told to drive FORWARD but the front sonar does
+// not change: the robot is stuck (wheel on a cable / carpet edge, low object under the sonar
+// beam, weak battery or a loose motor wire - all seen or suspected on the floor).
+// Judged only while the front reads <= kZzStallMaxFrontCm: at 34 cm/s (measured 2026-11-06) the
+// robot crosses the band 60 -> 22 cm in ~1.1 s and the reading must fall ~6.6 cm per sample, so
+// kZzStallUs of forward motor time without a change of kZzStallProgressCm cannot happen while
+// it really moves. Why not farther: driving beside a wall the front cone (+-15 deg) can keep
+// seeing that wall at a constant ~89 cm or more (23 cm beside the sonar / sin 15), which would
+// look like a stall. So a stall with nothing within 60 cm ahead is NOT detected (no wheel
+// encoders). Pivots are already covered by the TurnController (TURN_FAILED).
+// Reaction: stop, one 200 ms reverse pulse, try the lane again (in a shift: start the next
+// lane; in reactive mode: only counted). The kZzMaxStalls-th stall without a normally finished
+// lane in between: phase DONE (why=NO_MOTION), stopped until reset.
+// NOT yet measured on the floor: these values are computed, not tuned.
+constexpr float kZzStallMaxFrontCm = 60.0f;
+constexpr float kZzStallProgressCm = 8.0f;
+constexpr uint32_t kZzStallUs = 2000000UL;
+constexpr uint8_t kZzMaxStalls = 3;
+// v1.0: run time limit, counted from power-on: phase DONE (why=TIME_LIMIT), stopped until
+// reset. The robot cannot measure its battery (no divider on an ADC pin) and a sagging 3S pack
+// already reset the ESP32 at every motor start (2026-11-12, cells 3.88/3.78/3.96 V).
+// 15 min is an ASSUMED safe value (motor current not measured); set with setMaxRunUs
+// (ROBOT_MAX_RUN_MIN in robot_mode.hpp), 0 = no limit. Must stay below 71 min (micros wraps).
+constexpr uint32_t kZzMaxRunUs = 900000000UL;
 
 enum class ZigPhase { Boot, Settle, Lane, Reverse, Turn, Shift, Recover, Fallback,
                       ReactiveOnly, FaultHeld, Done };
@@ -154,6 +178,7 @@ class ZigzagDrive {
   // imu: ImuStatus::Ready = yaw usable; Calibrating = wait in BOOT (standing still);
   // anything else = no MPU (reactive mode).
   Decision tick(bool irFault, uint32_t nowUs, ImuStatus imu, float yawDeg, float rateDps);
+  void setMaxRunUs(uint32_t us) { maxRunUs_ = us; }  // 0 = no run time limit
 
   ZigPhase phase() const { return phase_; }
   ZigStep step() const { return step_; }
@@ -174,6 +199,7 @@ class ZigzagDrive {
   uint16_t regions() const { return regions_; }
   uint16_t turnTroubles() const { return turnTroubles_; }
   uint16_t escapes() const { return escapes_; }      // dead-end escapes started
+  uint16_t stalls() const { return stallsTotal_; }   // NO_MOTION events since boot
   float escapedCm() const { return escapedCm_; }     // backed out at the current lane end
   const char* lastHandOver() const { return handOverWhy_; }
   bool startedAtEdge() const { return startedAtEdge_; }
@@ -183,6 +209,8 @@ class ZigzagDrive {
   const TurnController& turn() const { return turn_; }
 
  private:
+  Decision plan(bool irFault, uint32_t nowUs, ImuStatus imu, float yawDeg, float rateDps);
+  Decision watchStall(Decision d, uint32_t nowUs);  // NO_MOTION, see kZzStallUs
   Decision settle(ZigStep next, uint32_t nowUs);
   Decision decideStep(float l, float c, float r, float yaw, uint32_t nowUs);
   Decision startTurn(float target, ZigStep next, float yaw, float rate, uint32_t nowUs);
@@ -239,5 +267,12 @@ class ZigzagDrive {
   uint32_t fallbackMinUs_ = kZzFallbackMinUs;
   uint16_t regions_ = 1;
   const char* handOverWhy_ = "";
+  uint32_t maxRunUs_ = kZzMaxRunUs;
+  float stallBaseCm_ = -1;       // front reading the progress is measured from (-1: none)
+  uint32_t stallUs_ = 0, stallTickUs_ = 0;  // forward motor time without progress
+  bool stallForward_ = false;    // the previous decision drove forward
+  bool stallBackOff_ = false;    // after the settle: one reverse pulse, then the lane again
+  uint8_t stalls_ = 0;           // since the last normally finished lane
+  uint16_t stallsTotal_ = 0;
 };
 }  // namespace robot
