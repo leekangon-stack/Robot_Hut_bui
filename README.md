@@ -40,15 +40,32 @@ Giới hạn cần biết:
 3. Build: `& "$env:USERPROFILE\.platformio\penv\Scripts\platformio.exe" run`
 4. Nạp: thêm `-t upload`. Kê bánh khi nạp vì robot tự chạy sau 5 giây.
 
+## Đã thử trên sàn (12/11, bản v5.2 + WiFi log, chưa có NO_MOTION)
+
+- WiFi log chạy được: trang 192.168.4.1 nhận log, tải về, xoá log, báo robot khởi động lại.
+- Siêu âm: 0 lần `NO_RISE` trong các log 12/11 (kể cả khi bật WiFi và động cơ cùng lúc).
+- Một lần chạy 40 s: 4 làn zigzag liền mạch, lệch hướng làn 1–2°, lùi thoát cuối làn 3 đúng, hết vùng thì sang né phản xạ (`REGION_DONE`).
+- **Lỗi còn lại – nguồn:** robot tự khởi động lại ngay khi động cơ bật (8 lần trong 2 log). Pin 3S đo lúc nghỉ 3,88 / 3,78 / 3,96 V (lệch 0,18 V, cell 2 yếu). Có cả khi chưa có WiFi. Bản d7f0d79 thêm dòng `BOOT RESET=...` để xác nhận là `BROWNOUT` – chưa chạy lại để xem. Xem mục "Nguồn điện" bên dưới.
+
 ## Nghiệm thu trên sàn (chưa làm với v1.0)
 
+- Sạc cân bằng pin trước (các cell lệch < 0,05 V).
 - Phòng trống, sát tường, ngõ cụt: mỗi kịch bản ≥ 5 phút, không va chạm, không `BOOT RESET=BROWNOUT`, kết thúc bằng `DONE`.
 - Chặn bánh bằng tay khi robot cách tường 30–50 cm: phải thấy `why=NO_MOTION` sau ~2 giây, robot lùi một nhịp rồi thử lại.
 - So sánh số lần `NO_RISE` khi `ROBOT_WIFI_LOG` 1 và 0.
 
+## Nguồn điện
+
+- Pin LiPo 3S 2200 mAh: đầy 12,6 V (4,20 V/cell). Dừng chạy và sạc khi có cell dưới 3,5 V lúc chạy (3,7 V lúc nghỉ). Luôn sạc chế độ BALANCE; cell lệch > 0,1 V là pin có vấn đề, pin phồng thì bỏ.
+- Động cơ chạy hết điện áp (không PWM) nên lúc khởi động kéo dòng lớn. Nếu log có `BOOT RESET=BROWNOUT`:
+  1. Siết lại domino L298N, mạch hạ áp, cổng nối pin; dây pin → L298N ngắn, to.
+  2. Tụ 100 nF gốm hàn trên 2 chân mỗi động cơ; 1000 µF/16 V ở ngõ vào L298N; 470–1000 µF/10 V + 100 nF ở ngõ ra mạch hạ áp sát ESP32 (tụ hoá có cực).
+  3. GND nối hình sao về một điểm.
+  4. Chắc chắn nhất: cấp ESP32 bằng pin dự phòng USB riêng, **nối chung GND** với L298N.
+
 # Chế độ né phản xạ (autonomy-v4, dùng làm dự phòng)
 
-Cập nhật 04/11/2026. Firmware vận hành tự động: **bật nguồn → kiểm tra 5 giây → tiến → gặp vật thì dừng và quay (chỉ lùi khi quá sát) → tiếp tục đi**. Không cần lệnh Serial hoặc RESET sau mỗi lần tránh vật. Bản cập nhật này (quay trước lùi sau, tự thoát khóa sát bên) chưa được thử trên robot thật tại thời điểm viết tài liệu.
+Cập nhật 04/11/2026. Firmware vận hành tự động: **bật nguồn → kiểm tra 5 giây → tiến → gặp vật thì dừng và quay (chỉ lùi khi quá sát) → tiếp tục đi**. Không cần lệnh Serial hoặc RESET sau mỗi lần tránh vật. Phần này đã chạy trên sàn nhiều lần (06–12/11) khi zigzag giao quyền; ngưỡng quay thoát khoá sát bên đổi thành 21 cm ở v5.2 (bảng dưới vẫn ghi ngưỡng quay thường 30 cm).
 
 ## Hoạt động
 
@@ -76,7 +93,7 @@ Tối đa 2 đoạn lùi (tính cả đoạn bị ngắt và đoạn thoát khó
 
 Mở thư mục có `platformio.ini`, dùng PlatformIO **Upload**, sau đó cấp nguồn cho robot. Chương trình tự hoạt động sau khoảng khởi động 5 giây khi đủ điều kiện. Không cần mở máy tính/Serial để robot chạy. Kê bánh khi nạp vì chương trình tự chạy khi khởi động; RESET không phải nút giữ dừng.
 
-Mở Monitor 115200 khi cần xem trạng thái. Dòng `FW=autonomy-v4` giúp xác nhận đã nạp đúng họ firmware. Các trạng thái chính: RUNNING, REVERSING, TURN_LEFT/RIGHT, SETTLING, SIDE_BLOCKED, RECOVERING, WAIT_FOR_PATH. `AUTO_RETRY`/`AUTO_RECHECK` không yêu cầu RESET. MOTOR là lệnh GPIO, không phải phản hồi đo bánh.
+Mở Monitor 115200 (hoặc trang WiFi http://192.168.4.1) khi cần xem trạng thái. Dòng `FW=autonomy-v4` (tên cũ, vẫn giữ trong cả bản v1.0) giúp xác nhận đã nạp đúng họ firmware. Các trạng thái chính: RUNNING, REVERSING, TURN_LEFT/RIGHT, SETTLING, SIDE_BLOCKED, RECOVERING, WAIT_FOR_PATH. `AUTO_RETRY`/`AUTO_RECHECK` không yêu cầu RESET. MOTOR là lệnh GPIO, không phải phản hồi đo bánh.
 
 Mỗi dòng log có `PINS=abcd`: mức thật của GPIO4, 5, 6, 7 đọc lại tại ESP32. Tiến `1010`, lùi `0101`, quay trái `0110`, quay phải `1001`, dừng `0000`. Nếu MOTOR và PINS không khớp thì lỗi ở code; nếu khớp mà bánh vẫn yếu thì cần đo phần cứng (điện áp tại OUT1–OUT4, ma sát, nguồn). Để biết bản có thoát khóa sát bên đã chạy, tìm `NAV=SIDE_BLOCKED` đi cùng `MOTOR=TURN_LEFT/TURN_RIGHT/REVERSE`; nếu `NAV=SIDE_BLOCKED MOTOR=STOP` kéo dài hơn khoảng 6 giây thì cần xem lại.
 
