@@ -80,6 +80,9 @@ struct Rig {
   // beam, a cable); dead = the motors do not move it at all (battery / wire).
   float blockY = 1e9f;
   bool dead = false;
+  // Side sonar readings forced to these values when > 0 (objects the point-robot room cannot
+  // model: seen only beside the robot, never ahead of it).
+  float overrideL = -1, overrideR = -1;
   Decision last{Motion::Stop, StopReason::BootWait};
   float sonar(uint8_t ch) const {
     const float phi = 90.0f + yaw + (ch == 0 ? 45.0f : ch == 2 ? -45.0f : 0.0f);
@@ -89,7 +92,10 @@ struct Rig {
     const uint32_t ms = now / 1000u;
     if (ms % 65 == 1) {
       const uint8_t ch = static_cast<uint8_t>((ms / 65) % 3);
-      bank.record(ch, {RangeKind::Valid, sonar(ch), now - 1000u}, now);
+      float d = sonar(ch);
+      if (ch == 0 && overrideL > 0) d = overrideL;
+      if (ch == 2 && overrideR > 0) d = overrideR;
+      bank.record(ch, {RangeKind::Valid, d, now - 1000u}, now);
     }
     last = zig.tick(ir, now, imu, yaw, rate);
     const float dt = 0.001f;
@@ -318,19 +324,38 @@ int main() {
           "C1 retry: facing the sweep direction");
     check(r.zig.fallbacks() == 0 && r.zig.turnTroubles() == 1, "C1 retry: no further trouble");
   }
-  {  // v5.1 A: the lane ends in a short narrow pocket (both diagonals ~18 cm, no room to pivot
-     // either way, like floor log v5 #2): back out along the lane until a side has room, then
-     // shift as usual - no hand-over to the reactive mode.
+  {  // v1.1: a pocket narrower than the 30 cm chassis (26 cm). The diagonals see the faces at its
+     // mouth falling fast (SIDE_CLOSING): the lane ends BEFORE the mouth (the front corners
+     // would hit those faces), then the robot shifts as usual. (v5.1 drove the point robot of
+     // this test into the pocket and backed out again.)
     Rig r;
     r.room.w = 200; r.room.h = 200;
     r.room.boxes.push_back({0, 165, 87, 200});    // left of the pocket
     r.room.boxes.push_back({113, 165, 200, 200}); // right of the pocket (pocket 26 cm wide)
     r.x = 100; r.y = 30;
+    check(r.runUntil(20000, [&] { return r.zig.step() == ZigStep::EndAssess; }),
+          "v1.1 pocket: the lane ends");
+    check(std::strcmp(r.zig.lastHandOver(), "SIDE_CLOSING") == 0 && r.zig.closingStops() == 1,
+          "v1.1 pocket: ended by SIDE_CLOSING");
+    check(r.y < 165.0f - 8.0f, "v1.1 pocket: stopped before the mouth");
+    check(r.runUntil(20000, [&] { return r.zig.phase() == ZigPhase::Shift; }),
+          "v1.1 pocket: turns and shifts");
+    check(r.zig.fallbacks() == 0 && r.zig.escapes() == 0, "v1.1 pocket: no hand-over, no escape");
+  }
+  {  // v5.1 A: the lane runs along a wall close on the left (diagonal 18 cm: never room to pivot
+     // left) and ends where a box appears on the right: no room either way at the lane end.
+     // Back out along the lane until the right side (open further back) has room, then shift
+     // as usual - no hand-over to the reactive mode.
+    Rig r;
+    r.room.w = 200; r.room.h = 200;
+    r.room.boxes.push_back({0, 0, 87, 200});      // wall along the whole lane on the left
+    r.room.boxes.push_back({113, 165, 200, 200}); // box at the end on the right
+    r.x = 100; r.y = 30;
     float yEnd = 0;
     check(r.runUntil(20000, [&] {
       if (r.zig.step() == ZigStep::EndAssess && yEnd == 0) yEnd = r.y;
       return r.zig.escapes() == 1;
-    }), "A: no room to pivot at the pocket end -> escape starts");
+    }), "A: no room to pivot at the lane end -> escape starts");
     check(r.zig.fallbacks() == 0, "A: no hand-over");
     check(r.runUntil(20000, [&] { return r.zig.phase() == ZigPhase::Shift; }),
           "A: after backing out it turns and shifts");
@@ -472,6 +497,52 @@ int main() {
     r.runUntil(20000, [] { return false; });
     check(r.zig.phase() != ZigPhase::Done, "limit 0: no TIME_LIMIT");
   }
+  {  // v1.1 SIDE_CLOSING (floor log 16/11, bai 3 lane 7: R 36.7 -> 16.6 -> 4.3 cm): a post
+     // ahead-right that the front sonar does not see. The lane must end while the right
+     // diagonal still reads well above the 13 cm side stop, and the robot must not touch it.
+    Rig r;
+    r.room.w = 300; r.room.h = 300;
+    r.room.posts.push_back({122, 150, 4});  // a chair leg 22 cm right of the lane, 120 cm ahead
+    r.x = 100; r.y = 30;
+    float minR = 200;
+    check(r.runUntil(20000, [&] {
+      if (r.zig.phase() == ZigPhase::Lane) minR = std::fmin(minR, r.sonar(2));
+      return r.zig.step() == ZigStep::EndAssess;
+    }), "closing: the lane ends");
+    check(std::strcmp(r.zig.lastHandOver(), "SIDE_CLOSING") == 0, "closing: why=SIDE_CLOSING");
+    check(minR > kZzSideStopCm, "closing: stopped before the 13 cm side stop was reached");
+  }
+  {  // v1.1: a wall right beside the lane (parallel, diagonal ~18 cm) never ends the lane early.
+    Rig r;
+    r.room.w = 300; r.room.h = 300;
+    r.room.boxes.push_back({0, 0, 87, 300});
+    r.x = 100; r.y = 30;
+    check(r.runUntil(20000, [&] { return r.zig.step() == ZigStep::EndAssess; }), "parallel: ends");
+    check(r.zig.closingStops() == 0 && r.sonar(1) <= kZzFrontStopCm + 1.0f,
+          "parallel: the lane runs to the end wall");
+  }
+  {  // v1.1 side memory while driving (floor log 16/11 test 1, lane 1): the front is already
+     // below 40 cm when an object shows up close on the sweep side (R 16.9 cm at C 37.3,
+     // 0.45 x C). It must be remembered: the lane end must not pivot toward it (the floor run
+     // did, and was only stopped at 6.8 cm), it sweeps the other way instead.
+    Rig r;
+    r.room.w = 300; r.room.h = 200;
+    r.x = 150; r.y = 140;  // front 60 cm, sweep side = right
+    check(r.runUntil(10000, [&] { return r.zig.phase() == ZigPhase::Lane; }), "driving memory: lane");
+    check(r.runUntil(5000, [&] { return r.sonar(1) <= 38.0f; }), "driving memory: front 38 cm");
+    r.overrideR = 16.9f;
+    check(r.runUntil(3000, [&] { return r.zig.step() == ZigStep::EndAssess; }),
+          "driving memory: the lane ends");
+    check(r.zig.sideMemory(false) < kZzPivotSideCm,
+          "driving memory: the close right side is remembered below a 40 cm front");
+    Motion first = Motion::Stop;
+    r.runUntil(3000, [&] {
+      if (r.zig.phase() == ZigPhase::Turn && r.last.motion != Motion::Stop) first = r.last.motion;
+      return first != Motion::Stop;
+    });
+    check(first == Motion::TurnLeft, "driving memory: no pivot toward it, sweeps left instead");
+  }
+  std::puts("PASS: zigzag v1.1 (SIDE_CLOSING, side memory while driving below a 40 cm front)");
   std::puts("PASS: zigzag v1.0 (NO_MOTION: back off and retry, DONE after 3; run time limit)");
   std::puts("PASS: zigzag v4/v5 (side memory through realign, MPU recalibration wait, 8 deg"
             " realign, DONE after 2nd flip / edge start, IR in DONE, front stop, half-turn side"

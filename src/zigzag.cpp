@@ -125,7 +125,8 @@ void ZigzagDrive::rememberSides(float l, float c, float r, bool atLaneStart) {
   // and only a reading too short to be the end wall (see kZzSideNotEndWallRatio); while driving
   // toward the end wall the old rule stays (a corner seen at an angle reads short too).
   const bool far = c > kZzSideMemoryFrontCm;
-  const float endWallMin = atLaneStart ? kZzSideNotEndWallRatio * c : 0.0f;
+  const float endWallMin =
+      (atLaneStart ? kZzSideNotEndWallRatio : kZzSideNotEndWallDrivingRatio) * c;
   if ((far || l < endWallMin) && l < side_[0][0]) side_[0][0] = l;
   if ((far || r < endWallMin) && r < side_[0][1]) side_[0][1] = r;
 }
@@ -146,6 +147,29 @@ void ZigzagDrive::popSides(float cm) {
     side_[kZzSideBuckets - 1][0] = side_[kZzSideBuckets - 1][1] = 200;
     sideForwardUs_ = 0;
   }
+}
+
+void ZigzagDrive::startClosingWatch() {
+  for (uint8_t i = 0; i < 2; ++i) {
+    const auto& s = ranges_.sample(i == 0 ? 0 : 2);
+    closePrevCm_[i] = s.cm;
+    closePrevUs_[i] = s.triggeredUs;
+  }
+}
+
+bool ZigzagDrive::sideClosingFast() {
+  bool closing = false;
+  for (uint8_t i = 0; i < 2; ++i) {
+    const auto& s = ranges_.sample(i == 0 ? 0 : 2);
+    if (s.triggeredUs == closePrevUs_[i]) continue;  // no new sample of this sonar yet
+    const float drop = closePrevCm_[i] - s.cm;
+    if (s.cm <= kZzClosingMaxCm && drop >= kZzClosingMinDropCm &&
+        s.cm - 2.0f * drop <= kZzClosingPredictCm)
+      closing = true;
+    closePrevCm_[i] = s.cm;
+    closePrevUs_[i] = s.triggeredUs;
+  }
+  return closing;
 }
 
 float ZigzagDrive::sideMemory(bool left) const {
@@ -442,6 +466,11 @@ Decision ZigzagDrive::plan(bool irFault, uint32_t nowUs, ImuStatus imu, float ya
         if (c <= kZzFrontStopCm) stalls_ = 0;  // the lane reached its end: the robot does move
         return settle(ZigStep::EndAssess, nowUs);
       }
+      if (sideClosingFast()) {  // an object coming in fast at a front corner (v1.1)
+        ++closingStops_;
+        handOverWhy_ = "SIDE_CLOSING";
+        return settle(ZigStep::EndAssess, nowUs);
+      }
       const float dev = angleDiffDeg(yaw, laneHeading_);
       if (std::fabs(dev) > kZzRealignDeg) {
         // Stop, re-aim exactly at the lane heading, continue the same lane (memory kept).
@@ -532,6 +561,7 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
         escaping_ = false;
         escapedCm_ = popCm_ = 0;
         laneForwardUs_ = 0;
+        startClosingWatch();
         phase_ = ZigPhase::Lane;
         laneTickUs_ = nowUs;
         const Decision d = startMotion(Motion::Forward, nowUs);

@@ -91,6 +91,30 @@ constexpr float kZzSideMemoryFrontCm = 40.0f;
 // Only at the lane start: applied while driving (ratio 0.75..1.2) a corner seen at an angle
 // was taken for a side wall and the 2D simulation started 20 deg off the walls fell to 13 %.
 constexpr float kZzSideNotEndWallRatio = 0.8f;
+// v1.1 (2026-11-16): WHILE DRIVING with the front at C <= 40 cm, a diagonal reading below this
+// x C is a side object too. The end wall can never read that short: square on ~1.41 x C, the
+// robot 30 deg off it ~0.9 x C, even 45 deg off ~0.71 x C (cos t / cos(45 - t)). Floor log 16/11
+// (test 1, lane 1): the lane ran only ~24 cm, the side readings L = 9.8 cm (C = 38.3, 0.26 x C)
+// and R = 16.9 cm (C = 37.3, 0.45 x C) were dropped, the memory was empty and both pivots at
+// the lane end were only stopped at 6.8 / 5.6 cm. (0.75..1.2 while driving cost the 20 deg
+// simulation a lot in v5.2; 0.5 keeps every corner seen at an angle out.)
+constexpr float kZzSideNotEndWallDrivingRatio = 0.5f;
+// v1.1: a diagonal reading that falls fast ends the lane before the next sample is too late.
+// Each side sonar is sampled every ~195 ms (6.6 cm of travel at 34 cm/s); an object coming in
+// at an angle (a corner, a chair leg, the robot drifting toward a wall) can fall far more than
+// the 13 cm side stop allows between two samples. Floor logs 16/11: R 36.7 -> 16.6 -> 4.3 cm
+// (bai 3, lane 7), L 39 -> 22.9 -> touching (bai 2, lane 3). Rule: reading <= kZzClosingMaxCm,
+// fell >= kZzClosingMinDropCm since the previous sample of that sonar in this lane, and two
+// more such steps (the next sample + braking) would reach kZzClosingPredictCm -> stop now.
+// Why 5 (2D sim 16/11): predicting down to the 13 cm side stop also ended lanes at every face
+// ahead of a front corner (a diagonal falls ~9 cm per sample toward any wall ahead): furnished
+// room 32.5 -> 26.0 % (below the reactive mode). With 5 the coverage stays (32.4 %) and the
+// floor cases still stop: R 16.6 cm falling ~8 per sample -> 0.6; L ~16 falling ~6.5 -> 3.
+// The 30 cm cap is not critical (20..30 gave the same simulation).
+// Driving parallel to a wall the reading stays within ~1 cm (noise), so it never triggers.
+constexpr float kZzClosingMaxCm = 30.0f;
+constexpr float kZzClosingMinDropCm = 3.0f;
+constexpr float kZzClosingPredictCm = 5.0f;
 // Side memory = the smallest diagonal reading of each side over the last ~60 cm of the lane,
 // counted in time the motors actually drive FORWARD (standing / pivoting does not age it):
 // 60 cm / 34 cm/s (measured 2026-11-06) = 1.8 s, kept in 6 buckets of 0.3 s (~10 cm).
@@ -200,6 +224,7 @@ class ZigzagDrive {
   uint16_t turnTroubles() const { return turnTroubles_; }
   uint16_t escapes() const { return escapes_; }      // dead-end escapes started
   uint16_t stalls() const { return stallsTotal_; }   // NO_MOTION events since boot
+  uint16_t closingStops() const { return closingStops_; }  // lanes ended by SIDE_CLOSING
   float escapedCm() const { return escapedCm_; }     // backed out at the current lane end
   const char* lastHandOver() const { return handOverWhy_; }
   bool startedAtEdge() const { return startedAtEdge_; }
@@ -228,6 +253,8 @@ class ZigzagDrive {
   bool flipSweep();  // false: region done
   bool sweepAfter(uint32_t us) const;
   void rememberSides(float l, float c, float r, bool atLaneStart = false);
+  void startClosingWatch();     // new lane: the current side samples are the baseline
+  bool sideClosingFast();       // see kZzClosingMaxCm
   void ageSides(bool forward, uint32_t nowUs);  // forward driving time moves the window
   void forgetSides();
   Decision stop(StopReason reason) const { return {Motion::Stop, reason}; }
@@ -274,5 +301,8 @@ class ZigzagDrive {
   bool stallBackOff_ = false;    // after the settle: one reverse pulse, then the lane again
   uint8_t stalls_ = 0;           // since the last normally finished lane
   uint16_t stallsTotal_ = 0;
+  float closePrevCm_[2] = {0, 0};        // last side sample seen in this lane [0 L, 1 R]
+  uint32_t closePrevUs_[2] = {0, 0};     // its trigger time
+  uint16_t closingStops_ = 0;
 };
 }  // namespace robot

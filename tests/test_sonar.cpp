@@ -36,7 +36,8 @@ int main() {
   const auto shortPulse = sweep.tick(260000, low);
   sweep.onEdge(1, shortPulse.token, true, 260500);
   sweep.onEdge(1, shortPulse.token, false, 260558);
-  check(bank.sample(1).kind == RangeKind::OutOfRange, "M3: 1cm not valid");
+  check(bank.sample(1).kind == RangeKind::Valid && bank.sample(1).cm == 2.0f,
+        "v1.1: 1cm (object touching the sonar) is a valid 2cm range, not a sensor fault");
   const auto longPulse = sweep.tick(325000, low);
   sweep.onEdge(2, longPulse.token, true, 325500);
   sweep.onEdge(2, longPulse.token, false, 348758);
@@ -61,5 +62,13 @@ int main() {
   wrap.onEdge(0, nearWrap.token, false, 0x000008a8u);
   check(wrapBank.sample(0).kind == RangeKind::Valid,
         "micros rollover does not corrupt valid measurement");
+  {  // v1.1: an echo under 1 cm (58 us) is a glitch, not an object.
+    RangeBank glitchBank;
+    SonarSweep glitchSweep(glitchBank);
+    const auto g = glitchSweep.tick(0, low);
+    glitchSweep.onEdge(0, g.token, true, 500);
+    glitchSweep.onEdge(0, g.token, false, 530);
+    check(glitchBank.sample(0).kind == RangeKind::OutOfRange, "v1.1: an echo under 1cm is a glitch");
+  }
   std::puts("PASS: M1-M3 classification, schedule, late events and rollover");
 }

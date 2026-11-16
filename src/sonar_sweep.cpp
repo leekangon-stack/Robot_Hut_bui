@@ -36,8 +36,15 @@ void SonarSweep::onEdge(uint8_t channel, uint32_t token, bool high, uint32_t atU
   } else if (!high && hasRise_) {
     const uint32_t width = atUs - risingUs_;
     const float cm = width / 58.0f;
-    complete(cm >= 2.0f && cm <= 400.0f ? RangeKind::Valid : RangeKind::OutOfRange,
-             atUs, cm);
+    // v1.1 (2026-11-16): an echo shorter than 2 cm is an object touching the sonar, not a
+    // broken sensor: it is reported as a VALID 2 cm range, so every planner sees the nearest
+    // possible obstacle and moves away from it. Floor logs 16/11 (3 runs): the reading went
+    // 3.0 cm -> OUT_OF_RANGE, the range bank held the robot in SENSOR_RECOVERY and it stood
+    // 7..35 s until a person moved it. (Reading SHORTER than the truth is the safe direction.)
+    // Still OUT_OF_RANGE: an echo under 1 cm (58 us, a glitch: the HC-SR04 cannot answer that
+    // fast) and above 400 cm (no echo that far in a room). Both are sensor faults.
+    if (cm >= 1.0f && cm < 2.0f) complete(RangeKind::Valid, atUs, 2.0f);
+    else complete(cm >= 2.0f && cm <= 400.0f ? RangeKind::Valid : RangeKind::OutOfRange, atUs, cm);
   } else {
     complete(RangeKind::Malformed, atUs);
   }
