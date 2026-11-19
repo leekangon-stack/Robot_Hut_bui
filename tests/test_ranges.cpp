@@ -80,5 +80,40 @@ int main() {
   rollover.requireReady(0xffff0000u);
   confirm(rollover, 0xffff1000u);
   check(rollover.health() == RangeHealth::Ready, "recovery survives micros rollover");
-  std::puts("PASS: T18-T21 recovery, freshness, streaks and held failure");
+  {  // v1.3 decideNudge: one silent (NO_FALL) sonar, the two others confirmed and fresh.
+    RangeBank n;
+    confirm(n, 0);
+    n.acknowledgeAssessment(523000);
+    check(n.decideNudge(Motion::TurnLeft, 1, 523000).motion == Motion::Stop,
+          "v1.3: no nudge while the bank is Ready (normal decide applies)");
+    n.record(1, {RangeKind::NoFall, 0, 585000}, 615000);
+    check(n.health() == RangeHealth::Recovering, "v1.3: NO_FALL starts a recovery");
+    // left and right confirmed again inside the recovery window, front still silent
+    for (uint32_t k = 0; k < 3; ++k) {
+      const uint32_t t = 650000 + k * 195000;
+      n.record(0, {RangeKind::Valid, 40, t}, t + 3000);
+      n.record(1, {RangeKind::NoFall, 0, t + 65000}, t + 95000);
+      n.record(2, {RangeKind::Valid, 40, t + 130000}, t + 133000);
+    }
+    const uint32_t now = 1200000;
+    check(n.decideNudge(Motion::TurnLeft, 1, now).motion == Motion::TurnLeft,
+          "v1.3: pivot allowed with the front silent and both sides confirmed");
+    check(n.decideNudge(Motion::Forward, 1, now).motion == Motion::Stop,
+          "v1.3: never forward while a sonar is silent");
+    check(n.decideNudge(Motion::Reverse, 1, now).motion == Motion::Stop,
+          "v1.3: never reverse while a sonar is silent");
+    check(n.decideNudge(Motion::TurnRight, 0, now).motion == Motion::Stop,
+          "v1.3: the named silent sonar must really be NO_FALL");
+    check(n.decide(Motion::TurnLeft, now).motion == Motion::Stop,
+          "v1.3: the normal decide still refuses every motion");
+    check(n.decideNudge(Motion::TurnLeft, 1, now + 600000).motion == Motion::Stop,
+          "v1.3: stale side readings refuse the nudge");
+    RangeBank noRise;
+    confirm(noRise, 0);
+    noRise.acknowledgeAssessment(523000);
+    noRise.record(1, {RangeKind::NoRise, 0, 585000}, 615000);
+    check(noRise.decideNudge(Motion::TurnLeft, 1, 620000).motion == Motion::Stop,
+          "v1.3: NO_RISE (no trigger answer, power/wiring) never allows a nudge");
+  }
+  std::puts("PASS: T18-T21 recovery, freshness, streaks and held failure, v1.3 nudge");
 }

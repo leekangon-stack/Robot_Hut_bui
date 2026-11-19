@@ -22,6 +22,11 @@ class RangeBank {
   // Navigation may retry a held sonar fault while motors remain stopped.
   bool retryRecovery(uint32_t nowUs);
   Decision decide(Motion requested, uint32_t nowUs);
+  // v1.3: while ONE sonar (`silent`) gets no echo at all (last sample NO_FALL) and the two
+  // others are confirmed (3 good samples) and fresh, a pivot (TurnLeft / TurnRight only) may
+  // run so the silent sonar looks at the surface from another angle. Everything else stops.
+  // The caller bounds the pulse in time and chooses the side (see kZzNudgeUs in zigzag.hpp).
+  Decision decideNudge(Motion requested, uint8_t silent, uint32_t nowUs);
   RangeHealth health() const { return health_; }
   const RangeSample& sample(uint8_t channel) const { return samples_.at(channel); }
   bool fresh(uint8_t channel, uint32_t nowUs) const;

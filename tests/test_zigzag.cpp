@@ -83,6 +83,7 @@ struct Rig {
   // Side sonar readings forced to these values when > 0 (objects the point-robot room cannot
   // model: seen only beside the robot, never ahead of it).
   float overrideL = -1, overrideR = -1;
+  bool silentC = false;  // v1.3: the front sonar gets no echo at all (NO_FALL)
   Decision last{Motion::Stop, StopReason::BootWait};
   float sonar(uint8_t ch) const {
     const float phi = 90.0f + yaw + (ch == 0 ? 45.0f : ch == 2 ? -45.0f : 0.0f);
@@ -95,7 +96,8 @@ struct Rig {
       float d = sonar(ch);
       if (ch == 0 && overrideL > 0) d = overrideL;
       if (ch == 2 && overrideR > 0) d = overrideR;
-      bank.record(ch, {RangeKind::Valid, d, now - 1000u}, now);
+      if (ch == 1 && silentC) bank.record(ch, {RangeKind::NoFall, 0, now - 1000u}, now);
+      else bank.record(ch, {RangeKind::Valid, d, now - 1000u}, now);
     }
     last = zig.tick(ir, now, imu, yaw, rate);
     const float dt = 0.001f;
@@ -340,7 +342,9 @@ int main() {
     check(r.y < 165.0f - 8.0f, "v1.1 pocket: stopped before the mouth");
     check(r.runUntil(20000, [&] { return r.zig.phase() == ZigPhase::Shift; }),
           "v1.1 pocket: turns and shifts");
-    check(r.zig.fallbacks() == 0 && r.zig.escapes() == 0, "v1.1 pocket: no hand-over, no escape");
+    // v1.2: the diagonals still read 19 cm at the stop (< kZzPivotNowCm 21): one pulse back
+    // first, then the pivot - never a hand-over.
+    check(r.zig.fallbacks() == 0 && r.zig.escapes() <= 1, "v1.1 pocket: no hand-over");
   }
   {  // v5.1 A: the lane runs along a wall close on the left (diagonal 18 cm: never room to pivot
      // left) and ends where a box appears on the right: no room either way at the lane end.
@@ -542,6 +546,139 @@ int main() {
     });
     check(first == Motion::TurnLeft, "driving memory: no pivot toward it, sweeps left instead");
   }
+  {  // v1.2 (floor log 16/11 22:52, run 2, 27.7..30.6 s): the robot stands inside a 23 cm
+     // corridor (diagonals ~16.6 cm both sides, like the real 52 cm pocket) with a wall 30 cm
+     // ahead, hands over, and the reactive mode times out there. The lanes restart with a
+     // blocked start -> escape. Old code: the stale lane budget allowed 2 pulses, they popped
+     // the single memory bucket, the right side looked free, the pivot was allowed at 18.2 cm
+     // and hit the wall. New: no pivot is ever started with the turning-side diagonal below
+     // kZzPivotNowCm, and a reactive time-out leaves no escape budget.
+    Rig r;
+    r.room.w = 200; r.room.h = 200;
+    r.room.boxes.push_back({0, 0, 88.3f, 200});
+    r.room.boxes.push_back({111.7f, 0, 200, 200});
+    r.x = 100; r.y = 140;  // lane 1 drives ~38 cm (front 60 -> 22), then the pocket end
+    unsigned badPivots = 0;
+    int lastPhase = -1;
+    r.runUntil(90000, [&] {
+      if (static_cast<int>(r.zig.phase()) != lastPhase) {
+        lastPhase = static_cast<int>(r.zig.phase());
+        if (r.zig.phase() == ZigPhase::Turn) {
+          const float side = r.zig.turn().direction() > 0 ? r.sonar(0) : r.sonar(2);
+          if (side < kZzPivotNowCm - 0.5f) ++badPivots;
+        }
+      }
+      return false;
+    });
+    check(badPivots == 0, "v1.2: no zigzag pivot started with the turning side below 21 cm");
+    check(r.zig.fallbacks() >= 2, "v1.2: the corridor is handed over more than once");
+    // (Later escapes are fine: each lane that really drove forward earns its own budget.)
+    check(r.zig.escapes() >= 1, "v1.2: lane 1 backs out of the pocket end first");
+    check(r.zig.turnTroubles() == 0, "v1.2: no TURN_TOO_CLOSE in the corridor");
+  }
+  {  // v1.2: looking while backing out. A wall right beside the lane on the right (diagonal
+     // ~16.6 cm) but the lane itself is short (8 cm, lane start with the front at 30 cm is
+     // blocked: 30 >= 28 ok -> starts, front 22 after 8 cm). The memory then holds one bucket;
+     // the escape budget (8 - 5 cm) allows no pulse -> hand-over, never a pivot right.
+    Rig r;
+    r.room.w = 300; r.room.h = 200;
+    r.room.boxes.push_back({111.7f, 0, 300, 200});  // wall 11.7 cm right of the lane
+    r.x = 100; r.y = 170;
+    bool pivotRight = false;
+    r.runUntil(15000, [&] {
+      if (r.zig.phase() == ZigPhase::Turn && r.zig.turn().direction() < 0) pivotRight = true;
+      return r.zig.phase() == ZigPhase::Shift || r.zig.phase() == ZigPhase::Fallback;
+    });
+    check(!pivotRight, "v1.2 short lane: never pivots toward the wall at 16.6 cm");
+    check(r.zig.sideMemory(false) < kZzPivotSideCm, "v1.2 short lane: the right wall is remembered");
+  }
+  {  // v1.2: after a shift the floor behind the next lane start is unknown: a blocked lane
+     // start there hands over at once instead of backing out blind.
+    Rig r;
+    r.room.w = 200; r.room.h = 200;
+    r.room.boxes.push_back({0, 60, 60, 200});  // after the first shift (to the right) and the
+    r.x = 100; r.y = 30;                        // 180 turn, lane 2 starts... (room geometry
+    // keeps lanes running; this only checks the invariant below over a whole run)
+    unsigned escapesAfterShift = 0;
+    ZigStep prevStep = ZigStep::LaneStart;
+    uint16_t prevEsc = 0;
+    r.runUntil(120000, [&] {
+      if (r.zig.escapes() != prevEsc) {
+        prevEsc = r.zig.escapes();
+        if (prevStep == ZigStep::AfterShift) ++escapesAfterShift;
+      }
+      prevStep = r.zig.step();
+      return r.zig.phase() == ZigPhase::Done;
+    });
+    check(escapesAfterShift == 0, "v1.2: no blind escape right after a shift");
+  }
+  {  // v1.3 NUDGE (floor log 19/11 20:58, 117.6..137.3 s): the front sonar goes silent while
+     // the robot stands at a lane end. After 3 s: short bounded pivots toward the wider side,
+     // never forward / reverse, at most kZzNudgeMax; the echo comes back -> lanes go on.
+    Rig r;
+    r.room.w = 300; r.room.h = 300;
+    r.x = 150; r.y = 30;
+    check(r.runUntil(20000, [&] { return r.zig.step() == ZigStep::EndAssess; }), "nudge: lane ends");
+    r.silentC = true;
+    check(r.runUntil(3000, [&] { return r.zig.phase() == ZigPhase::Recover; }), "nudge: recovery");
+    const uint32_t t0 = r.now;
+    uint32_t firstTurnMs = 0, turnMs = 0, pulseMs = 0, longestPulse = 0;
+    bool blindMove = false, unbounded = false;
+    r.runUntil(9000, [&] {
+      const bool turning = r.last.motion == Motion::TurnLeft || r.last.motion == Motion::TurnRight;
+      if (r.last.motion == Motion::Forward || r.last.motion == Motion::Reverse) blindMove = true;
+      if (turning) {
+        if (!firstTurnMs) firstTurnMs = (r.now - t0) / 1000u;
+        ++turnMs; ++pulseMs;
+        if (pulseMs > longestPulse) longestPulse = pulseMs;
+        if (!r.zig.motionBounded()) unbounded = true;
+      } else {
+        pulseMs = 0;
+      }
+      return false;
+    });
+    check(r.zig.nudges() >= 1 && r.zig.nudges() <= kZzNudgeMax, "nudge: 1..4 pulses");
+    check(firstTurnMs >= kZzNudgeAfterUs / 1000u - 5, "nudge: not before 3 s in recovery");
+    check(longestPulse <= kZzNudgeUs / 1000u + 2, "nudge: each pulse <= 150 ms");
+    check(!blindMove, "nudge: never forward or reverse while the front is silent");
+    check(!unbounded, "nudge: the pulse is a bounded motion with a deadline");
+    check(std::strcmp(r.zig.lastHandOver(), "NUDGE") == 0, "nudge: why=NUDGE");
+    r.silentC = false;
+    check(r.runUntil(20000, [&] { return r.zig.phase() == ZigPhase::Lane ||
+                                         r.zig.phase() == ZigPhase::Shift; }),
+          "nudge: the echo is back -> zigzag goes on");
+  }
+  {  // v1.3: front silent between two close walls (both diagonals ~16.6 cm < 21): no nudge.
+    Rig r;
+    r.room.w = 200; r.room.h = 300;
+    r.room.boxes.push_back({0, 0, 88.3f, 300});
+    r.room.boxes.push_back({111.7f, 0, 200, 300});
+    r.x = 100; r.y = 30;
+    check(r.runUntil(12000, [&] { return r.zig.phase() == ZigPhase::Lane; }), "no nudge: lane");
+    r.silentC = true;
+    check(r.runUntil(3000, [&] { return r.zig.phase() == ZigPhase::Recover; }), "no nudge: recovery");
+    bool turned = false;
+    r.runUntil(10000, [&] {
+      if (r.last.motion != Motion::Stop) turned = true;
+      return false;
+    });
+    check(!turned && r.zig.nudges() == 0, "no nudge: no room on either side -> stands still");
+  }
+  {  // v1.3 region count: a hand-over because the robot is stuck (NO_PIVOT_ROOM) is the same
+     // region when the lanes restart; only REGION_DONE explorations count.
+    Rig r;
+    r.room.w = 200; r.room.h = 200;
+    r.room.boxes.push_back({0, 0, 87, 200});
+    r.room.boxes.push_back({113, 0, 200, 200});
+    r.x = 100; r.y = 30;
+    check(r.runUntil(20000, [&] { return r.zig.phase() == ZigPhase::Fallback; }),
+          "regions: corridor -> NO_PIVOT_ROOM hand-over");
+    check(r.runUntil(30000, [&] { return r.zig.phase() != ZigPhase::Fallback; }),
+          "regions: lanes restart");
+    check(r.zig.regions() == 1, "regions: a stuck hand-over does not count as a new region");
+  }
+  std::puts("PASS: zigzag v1.3 (NUDGE with a silent sonar, regions only after REGION_DONE)");
+  std::puts("PASS: zigzag v1.2 (look while backing out, pivot needs 21 cm now, escape budget)");
   std::puts("PASS: zigzag v1.1 (SIDE_CLOSING, side memory while driving below a 40 cm front)");
   std::puts("PASS: zigzag v1.0 (NO_MOTION: back off and retry, DONE after 3; run time limit)");
   std::puts("PASS: zigzag v4/v5 (side memory through realign, MPU recalibration wait, 8 deg"

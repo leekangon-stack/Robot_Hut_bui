@@ -78,6 +78,18 @@ Decision RangeBank::decide(Motion requested, uint32_t nowUs) {
   if (assessmentPending_) return {Motion::Stop, StopReason::AssessmentRequired};
   return {requested, StopReason::None};
 }
+Decision RangeBank::decideNudge(Motion requested, uint8_t silent, uint32_t nowUs) {
+  poll(nowUs);
+  const Decision hold{Motion::Stop, StopReason::RangeRecovering};
+  if (requested != Motion::TurnLeft && requested != Motion::TurnRight) return hold;
+  if (health_ == RangeHealth::Ready || health_ == RangeHealth::Initializing) return hold;
+  if (silent > 2 || samples_.at(silent).kind != RangeKind::NoFall) return hold;
+  for (uint8_t i = 0; i < 3; ++i) {
+    if (i == silent) continue;
+    if (good_[i] < 3 || !fresh(i, nowUs)) return hold;
+  }
+  return {requested, StopReason::None};
+}
 const char* rangeKindName(RangeKind kind) {
   switch (kind) {
     case RangeKind::Missing: return "MISSING";

@@ -64,6 +64,15 @@ constexpr float kZzFarWallSideCm = 35.0f;
 // (2026-11-11): in a ~55 cm wide pocket the reactive mode stood still for 3 x 20 s (60 of
 // 125 s). Blind motion: at most kZzEscapeMaxCm and never more than this lane drove forward
 // (minus kZzEscapeMarginCm), only while still facing the lane (kZzEscapeMaxDevDeg).
+// v1.2: while backing out the planner also LOOKS: after every pulse the current diagonal
+// readings are remembered with the standing-still rule (kZzSideNotEndWallRatio), because
+// popSides only forgets. Floor log 16/11 (22:52, run 2): the memory held one bucket (taken
+// standing at a blocked lane start), two pulses (14 cm) popped it, the robot believed the right
+// side free although that sonar read 16.5..18.2 cm the whole time, and pivoted into the wall.
+// The escape budget is the forward distance the robot KNOWS is clear behind it: this lane's
+// forward time; after a hand-over the free forward run that ended the reactive mode (>=
+// kZzFallbackForwardUs), 0 after a reactive time-out or after a shift (the floor behind is
+// unknown there). Same log: the budget was the stale 22 cm of lane 1.
 constexpr float kZzEscapeMaxCm = 40.0f;
 constexpr float kZzEscapeMarginCm = 5.0f;
 constexpr float kZzEscapeMaxDevDeg = 15.0f;
@@ -126,10 +135,13 @@ constexpr uint32_t kZzSideMemoryUs = 1800000UL;
 constexpr uint8_t kZzSideBuckets = 6;
 constexpr uint32_t kZzSideBucketUs = kZzSideMemoryUs / kZzSideBuckets;
 constexpr uint32_t kZzMaxForwardStepUs = 50000UL;  // one loop gap counted at most this much
-// Before any pivot: the diagonal sonar on the turning side must read at least this now
-// (an object right at that front corner would be swept by it). During the pivot that sonar
-// reading this little stops the turn.
-constexpr float kZzPivotNowCm = 15.0f;
+// Before any pivot: the diagonal sonar on the turning side must read at least this now.
+// v1.2 (2026-11-17): 15 -> 21 = kZzPivotSideCm. The pivot needs a 13 cm gap beside the body
+// (diagonal reading 20.5 cm); 15 cm is a 9 cm gap, a certain hit. Floor log 16/11 (22:52, run
+// 2, 29.3 s): the side memory had just been emptied by the escape, the right sonar read 18.2 cm
+// (gap ~11 cm), the pivot was allowed and stopped at 9.8 cm after 7 deg - the front corner hit
+// the wall. During the pivot that sonar reading kZzPivotAbortCm stops the turn.
+constexpr float kZzPivotNowCm = 21.0f;
 constexpr float kZzPivotAbortCm = 10.0f;
 // Sideways shift between lanes. Assumes ~30 cm/s forward -> ~21 cm (MUST be calibrated:
 // lane spacing should be a bit less than the cleaning width).
@@ -151,6 +163,10 @@ constexpr uint32_t kZzFallbackMinUs = 3000000UL;
 constexpr uint32_t kZzFallbackForwardUs = 1500000UL;
 // ...or at the latest after this long (the reactive mode can shuffle in a narrow passage).
 constexpr uint32_t kZzFallbackMaxUs = 20000000UL;
+// v1.3 (2026-11-19): only a hand-over made to REACH ANOTHER REGION (REGION_DONE) counts as a
+// new region when the lanes restart. Before, every hand-over did (NO_PIVOT_ROOM, TURN_FAILED,
+// ...): floor log 19/11 21:03 (run 4) reached DONE after 64 s and 4 lanes, the region count
+// was 3 after two "stuck" hand-overs, the robot then stood still 74 s in a free room.
 // Second flip of the sweep direction in one region = the region between two obstacles/walls
 // is done (sweeping back would only re-clean it). In the first regions: wander reactively at
 // least kZzExploreUs to reach another region, then start new lanes there. From region
@@ -163,6 +179,23 @@ constexpr uint16_t kZzDoneRegions = 3;
 constexpr uint32_t kZzExploreUs = 12000000UL;
 constexpr uint32_t kZzBootHoldUs = 5000000UL;
 constexpr uint32_t kZzSensorRetryUs = 1000000UL;
+// v1.3 (2026-11-19): NUDGE. One sonar gets no echo at all (NO_FALL) while the robot stands in
+// sensor recovery: the sound is reflected away by a surface hit at a glancing angle, so it never
+// comes back however long the robot waits. Floor log 19/11 20:58 (117.6..137.3 s): the robot
+// stood 20 s at yaw -57 deg with the FRONT sonar silent, although that sonar read 17.0 cm just
+// before and 23.7 cm just after - a real object, so NO_FALL must never be taken for "far".
+// After kZzNudgeAfterUs in recovery, with the two other sonars confirmed: one short pivot pulse
+// toward the side whose diagonal reads >= kZzPivotNowCm (front silent: the wider side; a side
+// silent: away from it, the front must read >= kZzNudgeMinFrontCm). With the front silent its
+// last valid reading before the silence must have been >= kZzNudgeMinFrontCm (a pivot moves
+// the bumper corners ~5 cm forward). At most kZzNudgeMax pulses per recovery, kZzNudgeGapUs
+// apart (new samples in between). Never forward, never reverse (both blind here).
+// NOT measured on the floor: 150 ms turns ~5..15 deg (pivot 26..107 deg/s measured 06/11).
+constexpr uint32_t kZzNudgeAfterUs = 3000000UL;
+constexpr uint32_t kZzNudgeUs = 150000UL;
+constexpr uint32_t kZzNudgeGapUs = 1000000UL;
+constexpr uint8_t kZzNudgeMax = 4;
+constexpr float kZzNudgeMinFrontCm = 10.0f;
 // v1.0 (2026-11-14): NO_MOTION. The motors are told to drive FORWARD but the front sonar does
 // not change: the robot is stuck (wheel on a cable / carpet edge, low object under the sonar
 // beam, weak battery or a loose motor wire - all seen or suspected on the floor).
@@ -225,6 +258,7 @@ class ZigzagDrive {
   uint16_t escapes() const { return escapes_; }      // dead-end escapes started
   uint16_t stalls() const { return stallsTotal_; }   // NO_MOTION events since boot
   uint16_t closingStops() const { return closingStops_; }  // lanes ended by SIDE_CLOSING
+  uint16_t nudges() const { return nudges_; }  // v1.3 NUDGE pulses since boot
   float escapedCm() const { return escapedCm_; }     // backed out at the current lane end
   const char* lastHandOver() const { return handOverWhy_; }
   bool startedAtEdge() const { return startedAtEdge_; }
@@ -269,6 +303,15 @@ class ZigzagDrive {
   bool flippedThisEnd_ = false;
   bool realignPending_ = false;
   bool recoverPending_ = false;
+  // v1.3 NUDGE (see kZzNudgeAfterUs)
+  Decision tryNudge(uint32_t nowUs);
+  uint32_t recoverSinceUs_ = 0, nudgeUs_ = 0, nudgeEndUs_ = 0;
+  bool nudging_ = false;
+  Motion nudgeMotion_ = Motion::Stop;
+  uint8_t nudgeSilent_ = 0, nudgesThisRecovery_ = 0;
+  uint16_t nudges_ = 0;
+  float lastValidCm_[3] = {0, 0, 0};
+  bool exploring_ = false;  // the running hand-over is a REGION_DONE exploration
   float h0_ = 0, laneHeading_ = 0, sweepHeading_ = -90, turnTarget_ = 0;
   uint8_t reverses_ = 0, blockedStarts_ = 0;
   ZigStep reverseNext_ = ZigStep::EndAssess;
