@@ -1,5 +1,6 @@
 #pragma once
 #include "range_bank.hpp"
+#include "sonar_nudge.hpp"
 
 namespace robot {
 // Continuous pivot: keep turning until a path is seen, at most this long per segment.
@@ -47,10 +48,11 @@ class BootDrive {
   // obstacle that caused the hand-over). Does not clear a held IR fault.
   void resume(uint32_t nowUs);
   bool motionBounded() const {
-    return escaping_ || phase_ == DrivePhase::Reversing ||
+    return escaping_ || nudge_.active() || phase_ == DrivePhase::Reversing ||
            phase_ == DrivePhase::TurningLeft || phase_ == DrivePhase::TurningRight;
   }
   uint32_t motionDeadlineUs() const {
+    if (nudge_.active()) return nudge_.deadlineUs();
     if (escaping_)
       return escapeUs_ + (escapeReverse_ ? kReverseMaxUs : kEscapePivotMaxUs) -
              kMotionDeadlineMarginUs;
@@ -62,6 +64,7 @@ class BootDrive {
   uint8_t turnSegments() const { return turnSegments_; }
   uint8_t sensorAbortedTurns() const { return sensorAbortedTurns_; }
   uint8_t reverseSegments() const { return reverseSegments_; }
+  uint16_t nudges() const { return nudge_.total(); }  // v1.4 NUDGE pulses (reactive mode)
  private:
   Decision settle(uint32_t nowUs);
   Decision reverse(uint32_t nowUs);
@@ -71,6 +74,7 @@ class BootDrive {
   void refillReverseBudget(uint32_t nowUs);
   RangeBank& ranges_;
   const bool enableReverse_;
+  SonarNudge nudge_;  // v1.4: one silent sonar during recovery (sonar_nudge.hpp)
   uint32_t bootUs_ = 0;
   bool initialized_ = false;
   bool bootFinished_ = false;

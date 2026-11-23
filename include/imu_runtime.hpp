@@ -18,6 +18,12 @@ constexpr uint32_t kImuCalibrateUs = 3000000UL;
 constexpr uint8_t kImuMaxCalAttempts = 3;
 // This many failed reads in a row mean the sensor is gone (about 100 ms).
 constexpr uint8_t kImuMaxFailures = 20;
+// v1.4 (2026-11-23): before giving up, restart the I2C bus and re-send the MPU6050 setup
+// (motor noise can hang the bus; a supply dip can put the MPU back to sleep). The gyro bias is
+// kept, the yaw goes on with the gap clamped (YawTracker::gaps). At most this many restarts
+// per run; Lost (reactive mode until reset) only when a restart fails or they are used up.
+// Before, the first 100 ms of failed reads ended the zigzag for the rest of the run.
+constexpr uint8_t kImuMaxReinits = 3;
 
 // Non-blocking: poll() every loop. A missing or failed MPU never stops the robot; the yaw is
 // simply reported as unavailable (ready() == false) and the reactive behaviour carries on.
@@ -37,6 +43,7 @@ class ImuRuntime {
   uint8_t whoAmI() const { return whoAmI_; }
   // 1..kImuMaxCalAttempts: the calibration attempt running (or the last one).
   uint8_t calibrationAttempt() const { return calAttempt_; }
+  uint8_t reinits() const { return reinits_; }  // v1.4 I2C restarts used
   const YawTracker& tracker() const { return tracker_; }
  private:
   YawTracker tracker_;
@@ -46,5 +53,8 @@ class ImuRuntime {
   uint8_t failures_ = 0;
   uint8_t whoAmI_ = 0;
   uint8_t calAttempt_ = 0;
+  uint8_t reinits_ = 0;
+  bool configure();  // wake + gyro setup registers
+  bool restartBus();
 };
 }  // namespace robot

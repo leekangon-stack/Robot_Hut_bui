@@ -149,7 +149,9 @@ Decision BootDrive::tick(bool irFault, uint32_t nowUs) {
     phase_ = DrivePhase::Assess;
   }
   ranges_.poll(nowUs);
+  nudge_.observe(ranges_);
   if (ranges_.health() != RangeHealth::Ready) {
+    if (phase_ != DrivePhase::Recovering) nudge_.startRecovery(nowUs);
     if (phase_ == DrivePhase::Reversing) {
       // Never resume a pulse after sensor recovery or reuse pre-stop samples.
       settle(nowUs);
@@ -167,6 +169,12 @@ Decision BootDrive::tick(bool irFault, uint32_t nowUs) {
     needPostStopSamples_ = true;
     stoppedUs_ = nowUs + kSettleUs;
     settlingUs_ = nowUs;
+    {
+      // v1.4: one sonar silent (NO_FALL) for 3 s, the others confirmed: short bounded pivots
+      // (sonar_nudge.hpp). Same rule as in the zigzag (19/11 log: 20 s standing still).
+      const Decision n = nudge_.tick(ranges_, nowUs);
+      if (n.motion != Motion::Stop) return n;
+    }
     if (ranges_.health() == RangeHealth::FaultHeld) {
       if (!sensorRetryPending_) {
         sensorRetryPending_ = true;

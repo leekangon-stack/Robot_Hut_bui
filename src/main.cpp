@@ -23,6 +23,7 @@ robot::ZigzagDrive zig(ranges, drive);
 int zzPhase = -1, zzStep = -1, zzCal = -1;
 #endif
 robot::ImuRuntime imu;
+bool brownoutHold = false;  // v1.4: started after a BROWNOUT reset (ROBOT_BROWNOUT_HOLD)
 #if ROBOT_TURN_TEST_MODE
 robot::TurnTest turnTest;
 uint32_t traceMs = 0;
@@ -138,11 +139,22 @@ void setup() {
   {
     // First line of every run: why the previous run ended (e.g. RESET=BROWNOUT).
     char boot[64];
-    snprintf(boot, sizeof boot, "BOOT RESET=%s\n", resetReasonName(esp_reset_reason()));
+    const esp_reset_reason_t reason = esp_reset_reason();
+    snprintf(boot, sizeof boot, "BOOT RESET=%s\n", resetReasonName(reason));
 #if ROBOT_TURN_TEST_MODE
     out(boot);
 #else
     logger.note(boot);
+#if ROBOT_BROWNOUT_HOLD
+    if (reason == ESP_RST_BROWNOUT) {
+      brownoutHold = true;
+      logger.note("BROWNOUT_HOLD: motors stay stopped - charge / check the battery, then switch "
+                  "the power off and on\n");
+#if ROBOT_ZIGZAG_MODE
+      zig.hold("BROWNOUT");
+#endif
+    }
+#endif
 #endif
   }
 #endif
@@ -191,11 +203,13 @@ void loop() {
                          : 0;
   if (static_cast<int>(zig.phase()) != zzPhase || static_cast<int>(zig.step()) != zzStep ||
       cal != zzCal) {
-    char imuText[24] = "";
+    char imuText[40] = "";
     if (imuCal)
       snprintf(imuText, sizeof imuText, " imu=%s%u/%u", robot::imuStatusName(imu.status()),
                static_cast<unsigned>(imu.calibrationAttempt()),
                static_cast<unsigned>(robot::kImuMaxCalAttempts));
+    else if (imu.reinits() > 0)  // v1.4: I2C bus restarted after lost reads
+      snprintf(imuText, sizeof imuText, " imuRe=%u", static_cast<unsigned>(imu.reinits()));
     char line[224];
     const int n = snprintf(line, sizeof line,
                            "ZZ t=%lu phase=%s next=%s lane=%u heading=%.1f sweep=%.1f yaw=%.1f "
@@ -217,7 +231,12 @@ void loop() {
     }
   }
 #else
-  const auto request = controlFault ? ir : drive.tick(floorFault, issuedUs);
+  // v1.4: after a BROWNOUT reset nothing drives (an IR fault is still latched and logged).
+  const auto request = controlFault ? ir
+                     : brownoutHold ? (floorFault ? drive.tick(true, issuedUs)
+                                                  : robot::Decision{robot::Motion::Stop,
+                                                                    robot::StopReason::NavigationWait})
+                     : drive.tick(floorFault, issuedUs);
   const auto decision = safety.tick(request.motion, request.reason, issuedUs,
                                    drive.motionBounded(), drive.motionDeadlineUs());
   // Catch an IR fault first sampled by the final motor-output guard too.

@@ -42,12 +42,23 @@ void ImuRuntime::begin(uint32_t nowUs) {
   uint8_t id = 0;
   if (!readRegisters(kRegWhoAmI, &id, 1)) return;  // nothing answers at 0x68
   whoAmI_ = id;  // clones report other ids; only logged, not rejected
-  // Wake up with the gyro-X PLL clock, 1 kHz sampling with a 21 Hz low-pass, +-500 dps.
-  if (!writeRegister(kRegPwrMgmt1, 0x01) || !writeRegister(kRegSmplrtDiv, 0x00) ||
-      !writeRegister(kRegConfig, 0x04) || !writeRegister(kRegGyroConfig, 0x08)) return;
+  if (!configure()) return;
   tracker_.beginCalibration();
   calAttempt_ = 1;
   status_ = ImuStatus::Calibrating;
+}
+
+bool ImuRuntime::configure() {
+  // Wake up with the gyro-X PLL clock, 1 kHz sampling with a 21 Hz low-pass, +-500 dps.
+  return writeRegister(kRegPwrMgmt1, 0x01) && writeRegister(kRegSmplrtDiv, 0x00) &&
+         writeRegister(kRegConfig, 0x04) && writeRegister(kRegGyroConfig, 0x08);
+}
+
+bool ImuRuntime::restartBus() {
+  Wire.end();
+  if (!Wire.begin(kImuSda, kImuScl, 400000u)) return false;
+  Wire.setTimeOut(5);
+  return configure();
 }
 
 void ImuRuntime::poll(uint32_t nowUs) {
@@ -56,7 +67,14 @@ void ImuRuntime::poll(uint32_t nowUs) {
   lastReadUs_ = nowUs;
   uint8_t b[2] = {0, 0};
   if (!readRegisters(kRegGyroZ, b, 2)) {
-    if (++failures_ >= kImuMaxFailures) status_ = ImuStatus::Lost;
+    if (++failures_ >= kImuMaxFailures) {
+      if (reinits_ < kImuMaxReinits && restartBus()) {
+        ++reinits_;
+        failures_ = 0;  // try reading again; the yaw gap is clamped by the tracker
+      } else {
+        status_ = ImuStatus::Lost;
+      }
+    }
     return;
   }
   failures_ = 0;

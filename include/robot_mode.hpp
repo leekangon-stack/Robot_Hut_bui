@@ -65,3 +65,15 @@
 #if ROBOT_MAX_RUN_MIN < 0 || ROBOT_MAX_RUN_MIN > 70
 #error "ROBOT_MAX_RUN_MIN must be 0..70"
 #endif
+
+// ROBOT_BROWNOUT_HOLD (v1.4, 2026-11-23)
+//   1 = after a reset caused by a supply brownout (BOOT RESET=BROWNOUT) the robot does NOT
+//       drive: motors stay stopped until the power is switched off and on again
+//       (zigzag: ZZ ... phase=DONE why=BROWNOUT). A weak battery that resets the ESP32 at motor
+//       starts would otherwise restart the run again and again - and every restart also
+//       restarts the ROBOT_MAX_RUN_MIN clock, so the LiPo could be drained far too low
+//       (floor log 19/11 21:02: two BROWNOUT boots, each drove on).
+//   0 = drive after any reset (old behaviour).
+#ifndef ROBOT_BROWNOUT_HOLD
+#define ROBOT_BROWNOUT_HOLD 1
+#endif

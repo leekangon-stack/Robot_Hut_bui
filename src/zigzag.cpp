@@ -5,6 +5,18 @@
 namespace robot {
 namespace {
 float norm(float deg) { return angleDiffDeg(deg, 0.0f); }  // -> (-180, 180]
+constexpr float kDegToRad = 3.14159265f / 180.0f;
+}
+
+float pivotRoomCm(float turnDeg) {
+  float a = std::fabs(turnDeg);
+  if (a >= 60.0f) return kZzPivotNowCm;  // the corner's sideways travel peaks at ~60 deg
+  a *= kDegToRad;
+  const float travel = 26.0f * std::sin(a) - 15.0f * (1.0f - std::cos(a));
+  float need = (travel + kZzPivotMarginCm + 1.5f) / 0.7071f;
+  if (need < kZzSideStopCm) need = kZzSideStopCm;
+  if (need > kZzPivotNowCm) need = kZzPivotNowCm;
+  return need;
 }
 
 const char* zigPhaseName(ZigPhase phase) {
@@ -44,7 +56,7 @@ void ZigzagDrive::begin(uint32_t nowUs) {
 bool ZigzagDrive::motionBounded() const {
   switch (phase_) {
     case ZigPhase::Turn: return turn_.bounded();
-    case ZigPhase::Recover: return nudging_;
+    case ZigPhase::Recover: return nudge_.active();
     case ZigPhase::Reverse:
     case ZigPhase::Shift: return true;
     case ZigPhase::Fallback:
@@ -56,7 +68,7 @@ bool ZigzagDrive::motionBounded() const {
 uint32_t ZigzagDrive::motionDeadlineUs() const {
   switch (phase_) {
     case ZigPhase::Turn: return turn_.deadlineUs();
-    case ZigPhase::Recover: return nudgeUs_ + kZzNudgeUs + 20000u - kTurnDeadlineMarginUs;
+    case ZigPhase::Recover: return nudge_.deadlineUs();
     case ZigPhase::Reverse: return motionUs_ + kZzReverseUs + 20000u - kTurnDeadlineMarginUs;
     case ZigPhase::Shift: return motionUs_ + kZzShiftUs + 20000u - kTurnDeadlineMarginUs;
     case ZigPhase::Fallback:
@@ -175,6 +187,14 @@ bool ZigzagDrive::sideClosingFast() {
   return closing;
 }
 
+uint8_t ZigzagDrive::sideBlockedBuckets(bool left) const {
+  const int i = left ? 0 : 1;
+  uint8_t n = 0;
+  for (const auto& b : side_)
+    if (b[i] < kZzPivotSideCm) ++n;
+  return n;
+}
+
 float ZigzagDrive::sideMemory(bool left) const {
   const int i = left ? 0 : 1;
   float m = 200;
@@ -202,7 +222,10 @@ Decision ZigzagDrive::startTurn(float target, ZigStep next, float yaw, float rat
   const float delta = angleDiffDeg(target, yaw);
   halfTurn_ = false;
   if (std::fabs(delta) > kTurnToleranceDeg) {  // even a small pivot swings the front corners
-    const bool leftOk = l >= kZzPivotNowCm, rightOk = r >= kZzPivotNowCm;
+    // Room needed grows with the angle turned that way (v1.4, see pivotRoomCm).
+    const float leftDeg = delta > 0 ? delta : delta + 360.0f;
+    const float rightDeg = delta < 0 ? -delta : 360.0f - delta;
+    const bool leftOk = l >= pivotRoomCm(leftDeg), rightOk = r >= pivotRoomCm(rightDeg);
     const bool shortLeft = delta > 0;
     bool left = shortLeft;
     halfTurn_ = std::fabs(delta) >= kZzHalfTurnDeg;
@@ -234,6 +257,7 @@ Decision ZigzagDrive::startTurn(float target, ZigStep next, float yaw, float rat
   ranges_.acknowledgeAssessment(nowUs);
   turn_.start(target, yaw, nowUs);
   phase_ = ZigPhase::Turn;
+  turnPulseDir_ = turn_.direction();
   const Motion m = turn_.tick(yaw, rate, true, nowUs);
   if (!turn_.active()) return settle(next, nowUs);  // already on target
   return ranges_.decide(m, nowUs);
@@ -253,9 +277,12 @@ Decision ZigzagDrive::backOff(ZigStep next, uint32_t nowUs) {
   if (reverses_ >= kZzMaxReverses) return settle(next, nowUs);
   ++reverses_;
   reverseNext_ = next;
-  phase_ = ZigPhase::Reverse;
-  // Motors were just stopped by the aborted turn; the reverse is the same bounded 200 ms pulse.
-  return startMotion(Motion::Reverse, nowUs);
+  // v1.4 (2026-11-23): stop first, reverse after the settle. Before, the reverse was issued in
+  // the same tick as the aborted / failed pivot: one wheel switched from forward to backward at
+  // full voltage (no PWM), a current peak of ~2 x the stall current. Floor logs 16/11 and 19/11
+  // show 23 such TURN -> REVERSE switches; 19/11 also had 2 BROWNOUT resets.
+  brakeReverse_ = true;
+  return settle(next, nowUs);
 }
 
 Decision ZigzagDrive::tryEscape(const char* why, float yaw, uint32_t nowUs) {
@@ -265,6 +292,10 @@ Decision ZigzagDrive::tryEscape(const char* why, float yaw, uint32_t nowUs) {
   if (!facingLane || escapedCm_ + stepCm > kZzEscapeMaxCm ||
       escapedCm_ + stepCm > laneCm - kZzEscapeMarginCm)
     return handOver(why, nowUs);
+  // v1.4: the budget is only known-clear floor along the heading it was driven (a lane, or the
+  // free forward run that ended the reactive mode); the robot may have turned up to 45 deg to
+  // the lane grid since.
+  if (std::fabs(angleDiffDeg(yaw, escapeHeading_)) > kZzEscapeMaxDevDeg) return handOver(why, nowUs);
   if (!escaping_) ++escapes_;
   escaping_ = true;
   handOverWhy_ = "ESCAPE";
@@ -291,6 +322,7 @@ Decision ZigzagDrive::handOver(const char* why, uint32_t nowUs, uint32_t minUs) 
   handOverWhy_ = why;
   exploring_ = std::strcmp(why, "REGION_DONE") == 0;
   stallBackOff_ = false;
+  brakeReverse_ = false;
   fallbackMinUs_ = minUs;
   flipsInRegion_ = 0;
   startedAtEdge_ = false;
@@ -312,39 +344,9 @@ Decision ZigzagDrive::regionDone(uint32_t nowUs) {
   return handOver("REGION_DONE", nowUs, kZzExploreUs);  // wander to another region
 }
 
-Decision ZigzagDrive::tryNudge(uint32_t nowUs) {
-  const Decision none = stop(StopReason::SensorWait);
-  if (nowUs - recoverSinceUs_ < kZzNudgeAfterUs || nudgesThisRecovery_ >= kZzNudgeMax) return none;
-  if (nudgesThisRecovery_ > 0 && nowUs - nudgeEndUs_ < kZzNudgeGapUs) return none;
-  int silent = -1;
-  for (uint8_t ch = 0; ch < 3; ++ch) {
-    if (ranges_.sample(ch).kind == RangeKind::NoFall) {
-      if (silent >= 0) return none;  // two silent sonars: too blind to move
-      silent = ch;
-    }
-  }
-  if (silent < 0) return none;
-  const float l = ranges_.sample(0).cm, c = ranges_.sample(1).cm, r = ranges_.sample(2).cm;
-  Motion m = Motion::Stop;
-  if (silent == 1) {
-    if (lastValidCm_[1] < kZzNudgeMinFrontCm) return none;
-    if (l >= r && l >= kZzPivotNowCm) m = Motion::TurnLeft;
-    else if (r > l && r >= kZzPivotNowCm) m = Motion::TurnRight;
-  } else if (c >= kZzNudgeMinFrontCm) {
-    const float other = silent == 0 ? r : l;
-    if (other >= kZzPivotNowCm) m = silent == 0 ? Motion::TurnRight : Motion::TurnLeft;
-  }
-  if (m == Motion::Stop) return none;
-  const Decision d = ranges_.decideNudge(m, static_cast<uint8_t>(silent), nowUs);
-  if (d.motion == Motion::Stop) return none;
-  nudging_ = true;
-  nudgeMotion_ = m;
-  nudgeSilent_ = static_cast<uint8_t>(silent);
-  nudgeUs_ = nowUs;
-  ++nudgesThisRecovery_;
-  ++nudges_;
-  handOverWhy_ = "NUDGE";
-  return d;
+void ZigzagDrive::hold(const char* why) {
+  if (phase_ == ZigPhase::FaultHeld) return;
+  finish(why);
 }
 
 Decision ZigzagDrive::finish(const char* why) {
@@ -383,6 +385,10 @@ Decision ZigzagDrive::watchStall(Decision d, uint32_t nowUs) {
     return d;
   }
   if (stallBaseCm_ < 0 || std::fabs(c - stallBaseCm_) >= kZzStallProgressCm) {
+    if (stallBaseCm_ >= 0) {  // real progress: enough of it and the robot is clearly free
+      stallProgressCm_ += std::fabs(c - stallBaseCm_);
+      if (stallProgressCm_ >= kZzStallResetCm) { stalls_ = 0; stallProgressCm_ = 0; }
+    }
     stallBaseCm_ = c;  // moved (or first reading in the band): measure from here
     stallUs_ = 0;
     return d;
@@ -396,6 +402,7 @@ Decision ZigzagDrive::watchStall(Decision d, uint32_t nowUs) {
   stallUs_ = 0;
   stallForward_ = false;
   ++stallsTotal_;
+  stallProgressCm_ = 0;
   handOverWhy_ = "NO_MOTION";
   if (++stalls_ >= kZzMaxStalls) return finish("NO_MOTION");
   if (phase_ == ZigPhase::Lane) {
@@ -467,6 +474,7 @@ Decision ZigzagDrive::plan(bool irFault, uint32_t nowUs, ImuStatus imu, float ya
       // Escape budget (see kZzEscapeMaxCm): the free forward run that ended the reactive mode
       // is known-clear floor behind the robot; after a time-out nothing is.
       laneForwardUs_ = freed ? nowUs - forwardSinceUs_ : 0;
+      escapeHeading_ = yaw;  // that run went straight ahead along the current heading (v1.4)
       return settle(ZigStep::LaneStart, nowUs);
     }
     return d;
@@ -474,8 +482,7 @@ Decision ZigzagDrive::plan(bool irFault, uint32_t nowUs, ImuStatus imu, float ya
 
   // Sonar health: never move on unconfirmed ranges (same rules as BootDrive).
   ranges_.poll(nowUs);
-  for (uint8_t ch = 0; ch < 3; ++ch)  // last real distance of each sonar (for NUDGE)
-    if (ranges_.sample(ch).kind == RangeKind::Valid) lastValidCm_[ch] = ranges_.sample(ch).cm;
+  nudge_.observe(ranges_);  // last real distance of each sonar (for NUDGE)
   if (ranges_.health() != RangeHealth::Ready) {
     if (phase_ != ZigPhase::Recover) {
       // An interrupted turn is redone by the next step (LaneStart / ShiftAssess re-aim first).
@@ -485,27 +492,15 @@ Decision ZigzagDrive::plan(bool irFault, uint32_t nowUs, ImuStatus imu, float ya
       if (turn_.active()) turn_.abort();
       phase_ = ZigPhase::Recover;
       recoverPending_ = false;
-      recoverSinceUs_ = nowUs;
-      nudging_ = false;
-      nudgesThisRecovery_ = 0;
-    }
-    if (nudging_) {
-      // One bounded pulse; stopped early when the turning side gets close (like a pivot).
-      const uint8_t side = nudgeMotion_ == Motion::TurnLeft ? 0 : 2;
-      const auto& s = ranges_.sample(side);
-      const bool close = static_cast<int32_t>(s.triggeredUs - nudgeUs_) >= 0 &&
-                         s.kind == RangeKind::Valid && s.cm <= kZzPivotAbortCm;
-      if (nowUs - nudgeUs_ < kZzNudgeUs - 2000u && !close) {
-        const Decision d = ranges_.decideNudge(nudgeMotion_, nudgeSilent_, nowUs);
-        if (d.motion != Motion::Stop) return d;
-      }
-      nudging_ = false;
-      nudgeEndUs_ = nowUs;
-      return stop(StopReason::SensorWait);
+      brakeReverse_ = false;  // a pending reverse is re-decided after the recovery
+      nudge_.startRecovery(nowUs);
     }
     {
-      const Decision n = tryNudge(nowUs);
-      if (n.motion != Motion::Stop) return n;
+      const Decision n = nudge_.tick(ranges_, nowUs);
+      if (n.motion != Motion::Stop) {
+        handOverWhy_ = "NUDGE";
+        return n;
+      }
     }
     if (ranges_.health() == RangeHealth::FaultHeld) {
       if (!recoverPending_) { recoverPending_ = true; recoverUs_ = nowUs; }
@@ -518,7 +513,6 @@ Decision ZigzagDrive::plan(bool irFault, uint32_t nowUs, ImuStatus imu, float ya
     return ranges_.decide(Motion::Stop, nowUs);
   }
   if (phase_ == ZigPhase::Recover) {
-    nudging_ = false;
     realignPending_ = false;  // the side memory is kept: same lane, same walls
     return settle(afterRecover_, nowUs);
   }
@@ -557,6 +551,11 @@ Decision ZigzagDrive::plan(bool irFault, uint32_t nowUs, ImuStatus imu, float ya
       if (c <= kZzFrontStopCm || l <= kZzShiftSideStopCm || r <= kZzShiftSideStopCm ||
           nowUs - motionUs_ >= kZzShiftUs)
         return settle(ZigStep::AfterShift, nowUs);
+      if (sideClosingFast()) {  // v1.4: same fast-closing stop as in a lane
+        ++closingStops_;
+        handOverWhy_ = "SIDE_CLOSING";
+        return settle(ZigStep::AfterShift, nowUs);
+      }
       return ranges_.decide(Motion::Forward, nowUs);
     }
     case ZigPhase::Reverse: {
@@ -584,6 +583,15 @@ Decision ZigzagDrive::plan(bool irFault, uint32_t nowUs, ImuStatus imu, float ya
       const Motion m = turn_.tick(yaw, rate, true, nowUs);
       if (turn_.state() == TurnState::Failed) return turnTrouble("TURN_FAILED", nowUs);
       if (!turn_.active()) return settle(step_, nowUs);
+      if (m != Motion::Stop && turn_.direction() != turnPulseDir_) {
+        // v1.4: a correction / retry pulse the OTHER way: that side was never checked.
+        const float side = turn_.direction() > 0 ? l : r;
+        if (side < pivotRoomCm(angleDiffDeg(turnTarget_, yaw))) {
+          turn_.abort();  // keep the heading reached; the next step re-aims if it must
+          return settle(step_, nowUs);
+        }
+        turnPulseDir_ = turn_.direction();
+      }
       return ranges_.decide(m, nowUs);
     }
     case ZigPhase::Settle: {
@@ -602,6 +610,12 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
     stallBackOff_ = false;
     motionUs_ = nowUs;
     return startTurn(turnTarget_, ZigStep::LaneStart, yaw, 0, nowUs);
+  }
+  if (brakeReverse_) {
+    // v1.4: the reverse pulse decided by backOff, now that the motors have stopped.
+    brakeReverse_ = false;
+    phase_ = ZigPhase::Reverse;
+    return startMotion(Motion::Reverse, nowUs);
   }
   if (stallBackOff_) {
     // NO_MOTION in a lane: the same bounded 200 ms reverse pulse as a lane-end backup, over
@@ -628,6 +642,7 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
         escaping_ = false;
         escapedCm_ = popCm_ = 0;
         laneForwardUs_ = 0;
+        escapeHeading_ = laneHeading_;
         startClosingWatch();
         phase_ = ZigPhase::Lane;
         laneTickUs_ = nowUs;
@@ -658,7 +673,8 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
       // the edge of the room, so the first blocked sweep direction means the room is swept.
       // (Not while backing out: the memory left behind is gone, not a wall. And not when the
       // sweep side is blocked too: that is a dead end / narrow pocket, not the room's edge.)
-      if (lanes_ == 1 && regions_ == 1 && !escaping_ && !room(!toLeft) && room(toLeft))
+      if (lanes_ == 1 && regions_ == 1 && !escaping_ && !room(!toLeft) && room(toLeft) &&
+          sideBlockedBuckets(!toLeft) >= kZzEdgeWallBuckets)  // v1.4: a long wall, not a box
         startedAtEdge_ = true;
       // The last shift ended at the far wall and that wall runs beside this lane: no shift is
       // possible in this direction, so do not pivot toward it (see kZzFarWallSideCm).
@@ -685,6 +701,7 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
       if (c >= kZzShiftMinFrontCm && l > kZzShiftSideStopCm && r > kZzShiftSideStopCm) {
         avoidTurnDir_ = 0;
         escaping_ = false;
+        startClosingWatch();
         phase_ = ZigPhase::Shift;
         return startMotion(Motion::Forward, nowUs);
       }

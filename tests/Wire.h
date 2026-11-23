@@ -5,6 +5,7 @@
 class TwoWire {
  public:
   bool begin(int sda, int scl, uint32_t frequency = 0);
+  bool end();
   void setTimeOut(uint16_t timeOutMillis);
   bool setClock(uint32_t frequency);
   void beginTransmission(uint8_t address);
@@ -28,6 +29,7 @@ struct State {
   uint16_t timeoutMs = 50;
   uint8_t regs[256] = {};
   unsigned gyroReads = 0;
+  unsigned begins = 0, ends = 0;  // bus (re)starts
 };
 extern State state;
 }  // namespace wiremock

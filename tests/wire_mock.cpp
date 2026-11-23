@@ -14,8 +14,10 @@ bool TwoWire::begin(int sda, int scl, uint32_t frequency) {
   wiremock::state.sda = sda;
   wiremock::state.scl = scl;
   wiremock::state.clock = frequency;
+  ++wiremock::state.begins;
   return true;
 }
+bool TwoWire::end() { ++wiremock::state.ends; return true; }
 void TwoWire::setTimeOut(uint16_t timeOutMillis) { wiremock::state.timeoutMs = timeOutMillis; }
 bool TwoWire::setClock(uint32_t frequency) { wiremock::state.clock = frequency; return true; }
 void TwoWire::beginTransmission(uint8_t) { bytesWritten = 0; }

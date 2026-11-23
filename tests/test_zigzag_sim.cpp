@@ -95,6 +95,10 @@ struct Result {
   float distance = 0;
   uint32_t longestStillMs = 0;
   uint16_t lanes = 0, fallbacks = 0, realigns = 0, flips = 0, stalls = 0;
+  // v1.4: a different motion started less than 50 ms after the last one (a wheel switched
+  // direction without braking: current peak) - zigzag phases / reactive mode.
+  unsigned hardSwitchesZz = 0, hardSwitchesReactive = 0;
+  unsigned escapeOffTrack = 0;  // v1.4: escape reverse > 20 deg off the last forward heading
   std::string lastHandOver;
 };
 
@@ -164,6 +168,9 @@ Result run(const Config& cfg, const char* ppm = nullptr, bool trace = false) {
   float px = x, py = y;
   const float h0True = th;
 
+  Motion lastMoving = Motion::Stop;
+  uint32_t stoppedSinceMs = 0;
+  float lastForwardTh = th;
   for (uint32_t ms = 0; ms < cfg.seconds * 1000u; ++ms) {
     now = ms * 1000u;
     // Sonar: one channel every 65 ms (L, C, R), recorded 1 ms after its trigger.
@@ -220,6 +227,27 @@ Result run(const Config& cfg, const char* ppm = nullptr, bool trace = false) {
                     static_cast<double>(bank.sample(1).cm), static_cast<double>(bank.sample(2).cm),
                     zig.phase() == ZigPhase::Fallback ? zig.lastHandOver() : "");
       }
+    }
+    if (m != Motion::Stop) {
+      if (last == Motion::Stop && lastMoving != Motion::Stop && m != lastMoving &&
+          ms - stoppedSinceMs < 50) {
+        const bool reactive = !cfg.zigzag || zig.phase() == ZigPhase::Fallback ||
+                              zig.phase() == ZigPhase::ReactiveOnly;
+        ++(reactive ? res.hardSwitchesReactive : res.hardSwitchesZz);
+      }
+      if (last != Motion::Stop && m != last) {  // switched without any stop tick
+        const bool reactive = !cfg.zigzag || zig.phase() == ZigPhase::Fallback ||
+                              zig.phase() == ZigPhase::ReactiveOnly;
+        ++(reactive ? res.hardSwitchesReactive : res.hardSwitchesZz);
+      }
+      if (m == Motion::Reverse && last != Motion::Reverse && cfg.zigzag &&
+          zig.phase() == ZigPhase::Reverse && std::strcmp(zig.lastHandOver(), "ESCAPE") == 0 &&
+          std::fabs(angleDiffDeg(th, lastForwardTh)) > 20.0f)
+        ++res.escapeOffTrack;
+      if (m == Motion::Forward) lastForwardTh = th;
+      lastMoving = m;
+    } else if (last != Motion::Stop) {
+      stoppedSinceMs = ms;
     }
     if ((m == Motion::TurnLeft || m == Motion::TurnRight) && m != last) turnRate = frand(35, 80);
     last = m;
@@ -322,12 +350,13 @@ void print(const Config& c, const Result& r) {
   char doneText[24] = "";
   if (r.doneAtMs) std::snprintf(doneText, sizeof doneText, " DONE@%.0fs", static_cast<double>(r.doneAtMs) / 1000.0);
   std::printf("%-34s %-8s 2min=%5.1f%% 4min=%5.1f%% end=%5.1f%%  bumpF=%u bumpR=%u bumpT=%u/%u  dist=%5.1fm  still_max=%4.1fs  "
-              "lanes=%u realign=%u flips=%u fallback=%u stall=%u%s%s%s\n",
+              "lanes=%u realign=%u flips=%u fallback=%u stall=%u hard=%u/%u%s%s%s\n",
               c.name, c.zigzag ? "ZIGZAG" : "REACTIVE", static_cast<double>(r.cov2),
               static_cast<double>(r.cov4), static_cast<double>(r.coverage),
               r.bumpsForward, r.bumpsReverse, r.bumpsTurn, r.bumpsTurnFallback, static_cast<double>(r.distance / 100.0f),
               static_cast<double>(r.longestStillMs) / 1000.0, r.lanes, r.realigns, r.flips,
-              r.fallbacks, r.stalls, (r.fallbacks || r.doneAtMs) ? " last=" : "",
+              r.fallbacks, r.stalls, r.hardSwitchesZz, r.hardSwitchesReactive,
+              (r.fallbacks || r.doneAtMs) ? " last=" : "",
               (r.fallbacks || r.doneAtMs) ? r.lastHandOver.c_str() : "", doneText);
 }
 
@@ -435,6 +464,10 @@ int main() {
     check(p.second.movedAfterIr == 0, "never moves after an IR fault");
     check(p.second.unboundedBlindMs == 0, "reverse / shift always time bounded");
     check(p.second.movedWhenDone == 0, "DONE keeps the motors stopped");
+    // v1.4: the zigzag always brakes >= 50 ms before a different motion (no wheel reversal at
+    // full voltage), and an escape only backs out along the heading it drove forward.
+    check(p.second.hardSwitchesZz == 0, "zigzag never switches motion without braking");
+    check(p.second.escapeOffTrack == 0, "escape reverses only along the last forward heading");
     if (p.first.sideMountDeg != 45) continue;  // +-90 deg: informational only (see below)
     check(p.second.bumpsForward == 0, "no forward collisions");
     // v1.0: the simulated robot always moves when told to, so NO_MOTION must never fire.

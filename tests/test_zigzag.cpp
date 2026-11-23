@@ -677,6 +677,148 @@ int main() {
           "regions: lanes restart");
     check(r.zig.regions() == 1, "regions: a stuck hand-over does not count as a new region");
   }
+  {  // v1.4 #1: realign 9 deg AWAY from a wall 12 cm beside the lane (diagonal ~17 cm): the
+     // small turn back toward the wall needs ~13 cm, not 21 -> the lane goes on (v1.2 handed
+     // over to the reactive mode here).
+    for (int side = 0; side < 2; ++side) {
+      Rig r;
+      r.room.w = 300; r.room.h = 400;
+      if (side == 0) r.room.boxes.push_back({0, 0, 88, 400});
+      else r.room.boxes.push_back({112, 0, 300, 400});
+      r.x = 100; r.y = 30;
+      check(r.runUntil(8000, [&] { return r.zig.phase() == ZigPhase::Lane; }), "v1.4 realign: lane");
+      r.runUntil(1500, [] { return false; });
+      r.yaw += side == 0 ? -9.0f : 9.0f;
+      check(r.runUntil(4000, [&] { return r.zig.realigns() == 1 && r.zig.phase() == ZigPhase::Lane; }),
+            "v1.4 realign beside a wall: back on the lane");
+      check(r.zig.fallbacks() == 0, "v1.4 realign beside a wall: no hand-over");
+    }
+    check(pivotRoomCm(9.0f) <= 13.5f && pivotRoomCm(90.0f) == kZzPivotNowCm &&
+          pivotRoomCm(180.0f) == kZzPivotNowCm && pivotRoomCm(20.0f) < kZzPivotNowCm,
+          "v1.4 pivotRoomCm grows with the angle, 21 cm from ~23 deg");
+  }
+  {  // v1.4 #2: a pivot stopped TURN_TOO_CLOSE is followed by a reverse only after the motors
+     // stood still (>= 150 ms): no wheel reversal at full voltage.
+    Rig r;
+    r.room.w = 300; r.room.h = 300;
+    r.room.posts.push_back({168, 262, 4});  // ahead-right of the lane end: the right turn hits it
+    r.x = 150; r.y = 30;
+    Motion prev = Motion::Stop, moving = Motion::Stop;
+    uint32_t stopMs = 0, worstGap = 100000;
+    unsigned switches = 0;
+    r.runUntil(60000, [&] {
+      const Motion m = r.last.motion;
+      if (m != Motion::Stop) {
+        if (moving != Motion::Stop && m != moving) {
+          ++switches;
+          const uint32_t gap = prev == Motion::Stop ? r.now / 1000u - stopMs : 0;
+          if (gap < worstGap) worstGap = gap;
+        }
+        moving = m;
+      } else if (prev != Motion::Stop) {
+        stopMs = r.now / 1000u;
+      }
+      prev = m;
+      return false;
+    });
+    check(switches > 0 && worstGap >= 150, "v1.4: every change of motion waits >= 150 ms stopped");
+  }
+  {  // v1.4 #3: hold() (after a BROWNOUT reset): never moves, the IR fault still latches.
+    Rig r;
+    r.room.w = 300; r.room.h = 300;
+    r.zig.hold("BROWNOUT");
+    bool moved = false;
+    r.runUntil(15000, [&] { if (r.last.motion != Motion::Stop) moved = true; return false; });
+    check(!moved && r.zig.phase() == ZigPhase::Done, "v1.4 hold: stays stopped (DONE)");
+    check(std::strcmp(r.zig.lastHandOver(), "BROWNOUT") == 0, "v1.4 hold: why=BROWNOUT");
+    r.ir = true;
+    r.tick();
+    check(r.zig.phase() == ZigPhase::FaultHeld, "v1.4 hold: IR fault still latches");
+  }
+  {  // v1.4 #6: two stalls, then the robot moves freely (lanes that end on a forced side stop,
+     // never at the wall ahead): 50 cm of front progress restarts the count, so a third stall
+     // later does not end the run.
+    Rig r;
+    r.room.w = 300; r.room.h = 300;
+    r.x = 150; r.y = 30;
+    r.blockY = 250;
+    check(r.runUntil(20000, [&] { return r.zig.stalls() == 2; }), "v1.4 stall reset: two stalls");
+    r.blockY = 1e9f;
+    r.runUntil(40000, [&] {  // lanes end by a side reading (front still > 22 cm: no old reset)
+      r.overrideR = (r.zig.phase() == ZigPhase::Lane && r.sonar(1) <= 30.0f) ? 10.0f : -1.0f;
+      return false;
+    });
+    r.overrideR = -1;
+    check(r.zig.phase() != ZigPhase::Done, "v1.4 stall reset: still running");
+    check(r.runUntil(60000, [&] {
+      if (r.zig.phase() == ZigPhase::Lane && std::fabs(angleDiffDeg(r.zig.laneHeadingDeg(), 0)) < 5 &&
+          r.y >= 245.0f && r.blockY > 1e8f)
+        r.blockY = r.y + 1.0f;
+      return r.zig.stalls() == 3;
+    }), "v1.4 stall reset: a third stall later");
+    check(r.zig.phase() != ZigPhase::Done, "v1.4 stall reset: the third stall is not DONE");
+  }
+  {  // v1.4 #7: a SHORT box beside the end of lane 1 on the far side is not "the edge of the
+     // room" (a long wall is: see the v4 edge test) -> no EDGE_DONE.
+    Rig r;
+    r.room.w = 300; r.room.h = 300;
+    r.room.boxes.push_back({120, 252, 138, 266});  // 14 cm long, 12 cm left of the lane
+    r.x = 150; r.y = 30;
+    check(r.runUntil(20000, [&] { return r.zig.step() == ZigStep::ShiftAssess ||
+                                         r.zig.phase() == ZigPhase::Done; }), "v1.4 edge: lane 1 ends");
+    check(!r.zig.startedAtEdge(), "v1.4 edge: a short box is not the edge of the room");
+  }
+  {  // v1.4 #8: SIDE_CLOSING also ends a sideways shift.
+    Rig r;
+    r.room.w = 300; r.room.h = 300;
+    r.x = 150; r.y = 30;
+    check(r.runUntil(20000, [&] { return r.zig.phase() == ZigPhase::Shift; }), "v1.4 shift: shift");
+    const uint16_t before = r.zig.closingStops();
+    r.overrideL = 25.0f;
+    r.overrideR = 25.0f;
+    r.runUntil(140, [] { return false; });
+    r.overrideL = 15.0f;
+    r.overrideR = 15.0f;
+    check(r.runUntil(400, [&] { return r.zig.phase() != ZigPhase::Shift; }), "v1.4 shift: ends early");
+    check(r.zig.closingStops() == before + 1 && std::strcmp(r.zig.lastHandOver(), "SIDE_CLOSING") == 0,
+          "v1.4 shift: by SIDE_CLOSING");
+  }
+  {  // v1.4 #9: a correction pulse the other way (after an overshoot) needs room on that side.
+    Rig r;
+    r.room.w = 300; r.room.h = 300;
+    r.x = 150; r.y = 30;
+    check(r.runUntil(20000, [&] { return r.zig.phase() == ZigPhase::Turn &&
+                                         r.zig.step() == ZigStep::ShiftAssess; }), "v1.4 corr: sweep turn");
+    check(r.runUntil(5000, [&] { return r.zig.turn().state() == TurnState::Settling; }),
+          "v1.4 corr: main pulse done");
+    r.yaw -= 12.0f;        // overshoot to the right: the correction would turn LEFT
+    r.overrideL = 12.0f;   // ...but the left diagonal reads 12 cm (needs ~15 for 12 deg)
+    bool turnedLeft = false;
+    r.runUntil(3000, [&] { if (r.last.motion == Motion::TurnLeft) turnedLeft = true; return false; });
+    check(!turnedLeft, "v1.4 corr: no correction pulse toward a side without room");
+  }
+  {  // v1.4 #5: NUDGE in the reactive mode too (no MPU -> reactive only), front sonar silent.
+    Rig r;
+    r.imu = ImuStatus::Missing;
+    r.room.w = 300; r.room.h = 300;
+    r.x = 150; r.y = 30;
+    check(r.runUntil(12000, [&] { return r.last.motion == Motion::Forward; }), "v1.4 reactive: drives");
+    r.silentC = true;
+    check(r.runUntil(1000, [&] { return r.drive.phase() == DrivePhase::Recovering; }),
+          "v1.4 reactive: sensor recovery");
+    bool blind = false;
+    r.runUntil(9000, [&] {
+      if (r.last.motion == Motion::Forward || r.last.motion == Motion::Reverse) blind = true;
+      return false;
+    });
+    check(r.drive.nudges() >= 1 && r.drive.nudges() <= kNudgeMax, "v1.4 reactive: NUDGE pulses");
+    check(!blind, "v1.4 reactive: never forward / reverse while the front is silent");
+    r.silentC = false;
+    check(r.runUntil(10000, [&] { return r.last.motion == Motion::Forward; }),
+          "v1.4 reactive: drives on when the echo is back");
+  }
+  std::puts("PASS: zigzag v1.4 (small turns, brake before reverse, hold, stall reset, edge wall,"
+            " shift closing, correction room, reactive NUDGE)");
   std::puts("PASS: zigzag v1.3 (NUDGE with a silent sonar, regions only after REGION_DONE)");
   std::puts("PASS: zigzag v1.2 (look while backing out, pivot needs 21 cm now, escape budget)");
   std::puts("PASS: zigzag v1.1 (SIDE_CLOSING, side memory while driving below a 40 cm front)");

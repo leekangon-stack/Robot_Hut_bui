@@ -135,7 +135,22 @@ int main() {
     check(s.imu.ready(), "isolated read failures are tolerated");
     wiremock::state.failAllReads = true;
     s.run(300000);
+    check(s.imu.ready() && s.imu.reinits() >= 1, "v1.4: the I2C bus is restarted before giving up");
+    s.run(400000);
     check(s.imu.status() == ImuStatus::Lost && !s.imu.ready(), "sensor reported lost after repeated failures");
+    check(s.imu.reinits() == kImuMaxReinits, "v1.4: lost only after kImuMaxReinits restarts");
+    wiremock::state.failAllReads = false;
   }
-  std::puts("PASS: MPU6050 setup, boot calibration, turn measurement, stalls, rollover and failures");
+  {  // v1.4: the bus hangs for ~125 ms (25 reads), one restart brings the sensor back.
+    Sim s;
+    s.run(4000000);
+    const unsigned ends = wiremock::state.ends;
+    wiremock::state.failReads = 25;
+    s.run(300000);
+    check(s.imu.ready() && s.imu.reinits() == 1 && wiremock::state.ends == ends + 1,
+          "v1.4: one bus restart, the MPU stays usable");
+    s.run(1000000, 90.0f);
+    check(s.imu.ready(), "v1.4: yaw keeps being measured after the restart");
+  }
+  std::puts("PASS: MPU6050 setup, boot calibration, turn measurement, stalls, rollover and failures, v1.4 bus restart");
 }
