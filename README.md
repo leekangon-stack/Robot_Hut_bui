@@ -1,28 +1,48 @@
-# Robot ESP32-S3 CV05 — bản v1.0 (zigzag + né phản xạ)
+# Robot ESP32-S3 CV05 – robot hút bụi tự hành (zigzag + né phản xạ)
 
-Cập nhật 14/11/2026. Robot tự đi phủ sàn theo làn zigzag bằng MPU6050 và 3 siêu âm, tự dừng khi xong. Phần né vật cản phản xạ (autonomy-v4, mô tả ở nửa dưới tài liệu này) vẫn còn nguyên và được dùng làm dự phòng.
+Cập nhật 29/11/2026 (bản v1.4 + xử lý mép rơi). Robot tự đi phủ sàn theo làn zigzag bằng MPU6050 và 3 siêu âm, tự dừng khi xong. Phần né vật cản phản xạ (autonomy-v4, mô tả ở nửa dưới tài liệu này) vẫn còn nguyên và được dùng làm dự phòng.
+
+## Phần cứng
+
+- ESP32-S3 DevKit (PlatformIO, Arduino framework).
+- Khung chữ nhật 40 × 30 cm, thanh cản trước rộng ~34 cm, 2 bánh vi sai cách nhau 21 cm, trục bánh cách mép trước ~26 cm.
+- L298N (giữ jumper ENA/ENB, không PWM: động cơ chạy hết điện áp), pin LiPo 3S 2200 mAh + mạch hạ áp cho ESP32/cảm biến.
+- 3 siêu âm HC-SR04 trên thanh cản: giữa nhìn thẳng, hai bên chéo 45°.
+- 1 cảm biến IR sàn LM393 ở giữa mép trước.
+- MPU6050 (con quay) để giữ hướng làn và quay đúng góc.
+
+| Thiết bị | Chân |
+|---|---|
+| L298N IN1–4 | GPIO4/5/6/7 (tiến `1010`, lùi `0101`, quay trái `0110`, quay phải `1001`, dừng `0000`) |
+| HC-SR04 trái / giữa / phải | TRIG 10 / 11 / 12, ECHO 8 / 13 / 15 (ECHO qua chia áp 10k/20k) |
+| IR sàn | GPIO16, INPUT_PULLUP (1 = không thấy sàn) |
+| MPU6050 | SDA 17, SCL 18, địa chỉ 0x68 |
+
+Không dùng GPIO19/20 (USB D−/D+).
 
 ## Robot làm gì từ lúc bật nguồn
 
 | Giai đoạn | Hành vi |
 |---|---|
-| Bật nguồn | Đứng yên ~5 giây để hiệu chuẩn MPU6050 (hỏng thì thử lại, tối đa 3 lần). Dòng log đầu tiên `BOOT RESET=...` cho biết lý do lần khởi động này (`BROWNOUT` = sụt nguồn). |
-| Chạy làn | Chạy thẳng, dừng khi phía trước còn 22 cm. Lệch hướng 8° thì dừng và quay lại đúng hướng làn. |
-| Chuyển làn | Quay 90°, tiến ngang một đoạn (`kZzShiftUs`), quay tiếp về làn ngược chiều. Không quay về phía tường bên đã thấy trong 60 cm vừa đi. |
-| Chỗ hẹp, ngõ cụt | Lùi thẳng theo đường vừa đi (tối đa 40 cm) tới khi đủ chỗ quay; hết cách thì giao cho né phản xạ. |
+| Bật nguồn | Đứng yên ~5 giây để hiệu chuẩn MPU6050 (hỏng thì thử lại, tối đa 3 lần). Dòng log đầu tiên `BOOT RESET=...` cho biết lý do khởi động. Nếu là `BROWNOUT` (sụt nguồn) thì robot **đứng yên** tới khi tắt/bật nguồn (`ROBOT_BROWNOUT_HOLD`). |
+| Chạy làn | Chạy thẳng, dừng khi phía trước còn 22 cm. Lệch hướng 8° thì dừng và quay lại đúng hướng làn. Vật áp sát nhanh ở góc trước (`SIDE_CLOSING`) thì dừng làn sớm. |
+| Chuyển làn | Quay 90°, tiến ngang một đoạn (`kZzShiftUs`), quay tiếp về làn ngược chiều. Không quay về phía tường bên đã thấy trong ~60 cm vừa đi. Cú quay nhỏ cần ít chỗ hơn cú quay lớn (13–21 cm theo siêu âm chéo). |
+| Chỗ hẹp, ngõ cụt | Phanh rồi lùi thẳng theo đường vừa đi (tối đa 40 cm, không lệch quá 15°) tới khi đủ chỗ quay; hết cách thì giao cho né phản xạ. |
+| Siêu âm mất tiếng vọng (`NUDGE`) | Đứng phục hồi ≥ 3 giây mà đúng 1 siêu âm im lặng: quay nhích 150 ms (tối đa 4 nhịp) để nó thấy lại. |
 | Hết một vùng | Đi lang thang sang vùng khác; sau 3 vùng thì `DONE`. |
 | Kẹt (`NO_MOTION`) | Lệnh tiến mà siêu âm giữa (đang đọc ≤ 60 cm) không đổi 8 cm trong 2 giây: dừng, lùi một nhịp 200 ms, thử lại làn. Kẹt 3 lần liền thì `DONE`. |
 | Hết giờ (`TIME_LIMIT`) | Sau `ROBOT_MAX_RUN_MIN` phút (mặc định 15) kể từ lúc bật nguồn thì `DONE`. |
-| `DONE` | Động cơ dừng hẳn tới khi RESET. Dòng `ZZ ... phase=DONE why=...` cho biết lý do: `REGION_DONE`, `EDGE_DONE`, `NO_MOTION`, `TIME_LIMIT`. |
+| `DONE` | Động cơ dừng hẳn tới khi RESET. Dòng `ZZ ... phase=DONE why=...` cho biết lý do: `REGION_DONE`, `EDGE_DONE`, `NO_MOTION`, `TIME_LIMIT`, `BROWNOUT`. |
 | IR không thấy sàn (29/11) | Đang **chạy thẳng tới**: dừng → phanh 150 ms → lùi thẳng tới khi IR thấy sàn + thêm ~10 cm (tối đa 25 cm, không quá đoạn vừa chạy thẳng) → coi như tường phía trước, quay đi (log `CLIFF n=...`). Lùi xong vẫn báo, hoặc đang quay/lùi/đứng yên, hoặc 3 mép liền mà giữa không chạy thẳng được ~70 cm → dừng giữ lỗi tới khi RESET (log `IR_HELD why=...`). |
-| MPU6050 hỏng | Chỉ né phản xạ (không zigzag). |
+| MPU6050 hỏng | Đọc lỗi liên tục thì tự khởi động lại bus I2C (tối đa 3 lần); hỏng hẳn thì chỉ né phản xạ (không zigzag). |
 
 Giới hạn cần biết:
 
-- `NO_MOTION` chỉ phát hiện khi có vật trong 60 cm phía trước. Kẹt giữa phòng trống (không có gì trong 60 cm) thì robot không biết, vì không có encoder bánh.
-- Ngưỡng `NO_MOTION` và giới hạn 15 phút là số tính toán, chưa đo trên sàn.
-- Robot không đo được điện áp pin, không có bản đồ, không quay về chỗ sạc, không điều khiển từ xa.
-- Không có cảm biến phía sau: lùi luôn là chuyển động mù có giới hạn thời gian.
+- `NO_MOTION` chỉ phát hiện khi có vật trong 60 cm phía trước (không có encoder bánh).
+- Chỉ có **1 IR ở giữa mép trước**: khi robot chạy dọc theo một mép rơi (mép nằm giữa IR và bánh xe, trong 10,5 cm) thì bánh có thể lọt trước khi IR thấy. Dùng trên sàn phẳng; nếu có bậc/cầu thang thật cần thêm 2 IR gần hai bánh.
+- Không có cảm biến phía sau: lùi luôn là chuyển động mù có giới hạn thời gian và quãng đường.
+- Robot không đo được điện áp pin, không có bản đồ, không quay về chỗ sạc. WiFi chỉ để xem log, chưa điều khiển từ điện thoại.
+- Ngưỡng `NO_MOTION`, giới hạn 15 phút, `NUDGE` 150 ms và phần xử lý mép rơi là số tính toán, chưa đo trên sàn.
 
 ## Cấu hình (`include/robot_mode.hpp`)
 
@@ -30,28 +50,46 @@ Giới hạn cần biết:
 |---|---|---|
 | `ROBOT_ZIGZAG_MODE` | 1 | 1 = zigzag, 0 = chỉ né phản xạ |
 | `ROBOT_MAX_RUN_MIN` | 15 | Số phút chạy tối đa (0 = không giới hạn, tối đa 70) |
+| `ROBOT_BROWNOUT_HOLD` | 1 | 1 = khởi động sau `BROWNOUT` thì đứng yên tới khi tắt/bật nguồn; 0 = chạy như thường |
 | `ROBOT_WIFI_LOG` | 1 | 1 = phát WiFi `Robot-CV05` (mật khẩu `robotcv05`), xem log ở http://192.168.4.1; 0 = tắt WiFi |
+| `ROBOT_WIFI_TX_QDBM` | 34 | Công suất phát WiFi (34 = 8,5 dBm, thấp để giảm sụt áp) |
+
+## Cấu trúc code
+
+| File | Vai trò |
+|---|---|
+| `src/main.cpp` | `setup`/`loop`, chọn chế độ theo `robot_mode.hpp` |
+| `zigzag.*` | Đi zigzag theo hướng MPU, kiểm tra chỗ quay, lùi thoát, `NO_MOTION`, `DONE` |
+| `boot_drive.*` | Né vật cản phản xạ (dự phòng) |
+| `turn_controller.*` | Quay tới góc bằng con quay |
+| `yaw_tracker.*`, `imu_runtime.*` | MPU6050: hiệu chuẩn, tích phân hướng, khởi động lại I2C |
+| `safety_interlock.hpp`, `safety_runtime.*` | Lớp an toàn: watchdog 5 ms, lệnh quá 50 ms bị dừng, deadline cho chuyển động mù, IR / lùi khỏi mép |
+| `range_bank.*`, `sonar_*`, `sonar_nudge.hpp` | Siêu âm: 3 mẫu hợp lệ mới cho chạy, phục hồi, `NUDGE` |
+| `status_logger.*`, `log_ring.hpp`, `wifi_log.*` | Log không chặn qua Serial và trang WiFi |
 
 ## Kiểm tra trước khi nạp
 
 1. `python tests/run_tests.py`
-2. `python tests/run_imu_tests.py` (có mô phỏng 2D zigzag; phải `bumpF=0 bumpR=0 bumpT=0/..` và `stall=0` ở các kịch bản siêu âm 45°)
+2. `python tests/run_imu_tests.py` (test kịch bản zigzag và mô phỏng 2D; phải `bumpF=0 bumpR=0 bumpT=0/..`, `stall=0`, `hard=0/..` ở các kịch bản siêu âm 45°, và bậc dọc tường `wheelOverHole=0ms`)
 3. Build: `& "$env:USERPROFILE\.platformio\penv\Scripts\platformio.exe" run`
 4. Nạp: thêm `-t upload`. Kê bánh khi nạp vì robot tự chạy sau 5 giây.
 
-## Đã thử trên sàn (12/11, bản v5.2 + WiFi log, chưa có NO_MOTION)
+Mô phỏng 2D (10 phút, v1.4): phòng trống 3 × 2,5 m 69,7 %, 4,5 × 3,5 m 74,0 %, phòng có đồ 34,2 %, xuất phát lệch 20° 60,3 %, bậc dọc tường 67,9 % (12 lần lùi khỏi mép, không bánh nào lọt). Không va chạm ở mọi kịch bản siêu âm 45°.
 
-- WiFi log chạy được: trang 192.168.4.1 nhận log, tải về, xoá log, báo robot khởi động lại.
-- Siêu âm: 0 lần `NO_RISE` trong các log 12/11 (kể cả khi bật WiFi và động cơ cùng lúc).
-- Một lần chạy 40 s: 4 làn zigzag liền mạch, lệch hướng làn 1–2°, lùi thoát cuối làn 3 đúng, hết vùng thì sang né phản xạ (`REGION_DONE`).
-- **Lỗi còn lại – nguồn:** robot tự khởi động lại ngay khi động cơ bật (8 lần trong 2 log). Pin 3S đo lúc nghỉ 3,88 / 3,78 / 3,96 V (lệch 0,18 V, cell 2 yếu). Có cả khi chưa có WiFi. Bản d7f0d79 thêm dòng `BOOT RESET=...` để xác nhận là `BROWNOUT` – chưa chạy lại để xem. Xem mục "Nguồn điện" bên dưới.
+## Đã thử trên sàn
 
-## Nghiệm thu trên sàn (chưa làm với v1.0)
+- **12/11 (v5.2 + WiFi log):** WiFi log chạy được; 4 làn liền mạch, lệch hướng 1–2°. Robot tự khởi động lại khi động cơ bật – nghi pin 3S lệch cell (3,88 / 3,78 / 3,96 V).
+- **16/11 (v1.0, 4 log):** `BOOT RESET=POWERON` mọi lần, `NO_RISE` = 0. Chạy tới 175 s / 12 làn, `EDGE_DONE` và lùi thoát ngõ cụt đúng, `NO_MOTION` bắt kẹt thật 2 lần. Lỗi tìm thấy (siêu âm chạm vật đứng chờ, vật ở góc mù, vật bên không được nhớ) → sửa ở v1.1.
+- **19/11 (v1.2, 2 phiên):** 2 lần lùi thoát rồi chuyển làn đúng; không cú quay nào bắt đầu khi phía quay < 21 cm. Còn 2 lần `BROWNOUT` (pin/nguồn) → v1.4 thêm `ROBOT_BROWNOUT_HOLD`.
+- **v1.3, v1.4 và xử lý mép rơi (29/11): chưa thử trên sàn.**
+
+## Nghiệm thu trên sàn (việc còn lại)
 
 - Sạc cân bằng pin trước (các cell lệch < 0,05 V).
 - Phòng trống, sát tường, ngõ cụt: mỗi kịch bản ≥ 5 phút, không va chạm, không `BOOT RESET=BROWNOUT`, kết thúc bằng `DONE`.
 - Chặn bánh bằng tay khi robot cách tường 30–50 cm: phải thấy `why=NO_MOTION` sau ~2 giây, robot lùi một nhịp rồi thử lại.
-- So sánh số lần `NO_RISE` khi `ROBOT_WIFI_LOG` 1 và 0.
+- Mép rơi: dán giấy/băng dính đen trên sàn (nếu LM393 coi màu đen là mất sàn) → robot lùi rồi quay, log `CLIFF n=1`. Rút dây IR khi đang tiến → lùi tối đa ~25 cm rồi dừng hẳn, log `IR_HELD why=STILL_NO_FLOOR`.
+- Đo khoảng cách giữa các làn và bề rộng vệt lau → chỉnh `kZzShiftUs`.
 
 ## Nguồn điện
 
@@ -92,11 +130,11 @@ Tối đa 2 đoạn lùi (tính cả đoạn bị ngắt và đoạn thoát khó
 
 Mở thư mục có `platformio.ini`, dùng PlatformIO **Upload**, sau đó cấp nguồn cho robot. Chương trình tự hoạt động sau khoảng khởi động 5 giây khi đủ điều kiện. Không cần mở máy tính/Serial để robot chạy. Kê bánh khi nạp vì chương trình tự chạy khi khởi động; RESET không phải nút giữ dừng.
 
-Mở Monitor 115200 (hoặc trang WiFi http://192.168.4.1) khi cần xem trạng thái. Dòng `FW=autonomy-v4` (tên cũ, vẫn giữ trong cả bản v1.0) giúp xác nhận đã nạp đúng họ firmware. Các trạng thái chính: RUNNING, REVERSING, TURN_LEFT/RIGHT, SETTLING, SIDE_BLOCKED, RECOVERING, WAIT_FOR_PATH. `AUTO_RETRY`/`AUTO_RECHECK` không yêu cầu RESET. MOTOR là lệnh GPIO, không phải phản hồi đo bánh.
+Mở Monitor 115200 (hoặc trang WiFi http://192.168.4.1) khi cần xem trạng thái. Dòng `FW=autonomy-v4` (tên cũ, vẫn giữ trong bản hiện tại) giúp xác nhận đã nạp đúng họ firmware. Các trạng thái chính: RUNNING, REVERSING, TURN_LEFT/RIGHT, SETTLING, SIDE_BLOCKED, RECOVERING, WAIT_FOR_PATH. `AUTO_RETRY`/`AUTO_RECHECK` không yêu cầu RESET. MOTOR là lệnh GPIO, không phải phản hồi đo bánh.
 
 Mỗi dòng log có `PINS=abcd`: mức thật của GPIO4, 5, 6, 7 đọc lại tại ESP32. Tiến `1010`, lùi `0101`, quay trái `0110`, quay phải `1001`, dừng `0000`. Nếu MOTOR và PINS không khớp thì lỗi ở code; nếu khớp mà bánh vẫn yếu thì cần đo phần cứng (điện áp tại OUT1–OUT4, ma sát, nguồn). Để biết bản có thoát khóa sát bên đã chạy, tìm `NAV=SIDE_BLOCKED` đi cùng `MOTOR=TURN_LEFT/TURN_RIGHT/REVERSE`; nếu `NAV=SIDE_BLOCKED MOTOR=STOP` kéo dài hơn khoảng 6 giây thì cần xem lại.
 
-## Phần cứng
+## Phần cứng (chế độ né)
 
 | Thiết bị | Chân |
 |---|---|
@@ -110,13 +148,13 @@ HC-SR04 VCC5V; ECHO qua 10kΩ tới GPIO, điểm GPIO qua 20kΩ xuống GND. N�
 
 Tiến: IN1/3 HIGH; lùi: IN2/4 HIGH; trái: IN2/3 HIGH; phải: IN1/4 HIGH; STOP: cả bốn LOW. Không đảo thuật toán để che motor đấu ngược.
 
-Robot chưa quan sát phía sau hoặc có chống rơi phía sau. Phạm vi sử dụng phù hợp hiện tại là sàn phẳng, vùng sau đủ trống, có giám sát. Lần đầu thử thoát khóa sát bên cần có người đứng cạnh: khi quay tại chỗ, đuôi có thể quét vào vật mà cảm biến không thấy. Không có căn cứ khẳng định phần mềm đã loại bỏ mọi nguyên nhân robot quay nhích hoặc thiếu lực.
+Robot chưa quan sát phía sau và không có chống rơi phía sau (IR sàn chỉ ở giữa mép trước). Phạm vi sử dụng phù hợp hiện tại là sàn phẳng, vùng sau đủ trống, có giám sát. Lần đầu thử thoát khóa sát bên cần có người đứng cạnh: khi quay tại chỗ, đuôi có thể quét vào vật mà cảm biến không thấy. Không có căn cứ khẳng định phần mềm đã loại bỏ mọi nguyên nhân robot quay nhích hoặc thiếu lực.
 
 ## Tài liệu và xác minh phần mềm
 
 - [Thiết kế, nghiên cứu và lựa chọn triển khai](docs/autonomy_design.md).
 - [Đặc tả hiện hành](docs/spec.md), [tiến độ](docs/project_status.md), [rủi ro](docs/risk_review.md).
-- [Kết quả build và kiểm thử](docs/validation_current.md): 13 nhóm và 17 kịch bản bổ sung (30 lượt). Số liệu và kết quả trong tệp đó cần được cập nhật sau khi chạy lại với bản 04/11/2026. Kiểm thử chạy trên máy, không bắt người vận hành RESET từng bài.
+- [Kết quả build và kiểm thử](docs/validation_current.md): 13 nhóm và 17 kịch bản bổ sung (30 lượt). Tệp đó ghi kết quả của bản 04/11/2026 (cũ); kết quả hiện tại xem mục "Kiểm tra trước khi nạp" ở đầu README. Kiểm thử chạy trên máy, không bắt người vận hành RESET từng bài.
 - [Hồ sơ CV cũ](docs/cv_history.md): chỉ lưu lịch sử, không ghi đè hành vi autonomy-v4.
 
 Lệnh dành cho phát triển: `python tests/run_tests.py`, `platformio run`. Tham số điều hướng ở `include/boot_drive.hpp`; dùng `BootDrive(ranges, false)` chỉ khi cần tắt lùi (cấu hình mặc định bật lùi). Cấu hình tắt lùi vẫn có thoát khóa sát bên bằng quay xa, nhưng không lùi và không phanh 200 ms sớm.
