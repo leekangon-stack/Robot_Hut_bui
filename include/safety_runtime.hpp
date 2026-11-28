@@ -13,6 +13,13 @@ class SafetyRuntime {
   Decision tick(Motion requested, StopReason inhibit = StopReason::None);
   Decision tick(Motion requested, StopReason inhibit, uint32_t issuedUs,
                 bool bounded, uint32_t deadlineUs);
+  // Cliff back-off (safety_interlock.hpp): true while the safety layer itself backs off an
+  // edge (planner requests are ignored); takeCliff() is true once when a back-off finished.
+  bool cliffRecovering();
+  bool takeCliff();
+  IrFaultWhy irFaultWhy();
+  uint16_t cliffs();
+  uint32_t lastCliffBackOffUs();
 
  private:
   portMUX_TYPE mux_ = portMUX_INITIALIZER_UNLOCKED;

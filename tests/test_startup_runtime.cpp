@@ -369,17 +369,65 @@ int main(int argc, char** argv) {
   serialRoom = 64;
   runFor(100000);
   serialRoom = 0;
+  // 2026-11-29: IR HIGH while driving straight forward = floor edge -> the safety layer brakes,
+  // backs off until the floor is seen again + 10 cm, settles, and the planner pivots away.
+  check(states.back().mask == 5, "driving forward before the edge");
+  const auto edgeAt = states.size();
+  const uint32_t edgeUs = nowUs;
   levels[16] = HIGH;
   runFor(1000);
   check(levels[4] == LOW && levels[6] == LOW,
-        "IR keeps outputs stopped even when serial cannot send");
-  levels[16] = LOW;
+        "IR stops the outputs at once even when serial cannot send");
+  runFor(30000);
+  levels[16] = LOW;  // the robot coasted ~5 cm past the edge; reversing brings the IR back
   runFor(50000);
-  check(levels[4] == LOW && levels[6] == LOW, "T28 GPIO: LOW does not clear IR fault");
+  check(levels[4] == LOW && levels[6] == LOW, "brakes before reversing");
+  runFor(150000);
+  check(levels[5] == HIGH && levels[7] == HIGH, "backs off along the path after the brake");
+  for (int n = 0; n < 2000 && !(levels[5] == LOW && levels[7] == LOW); ++n) runFor(1000);
+  uint32_t reverseUs = 0;
+  bool forwardInBackOff = false;
+  for (size_t i = edgeAt; i < states.size(); ++i) {
+    forwardInBackOff = forwardInBackOff || states[i].mask == 5;
+    if (states[i].mask == 10 && i + 1 < states.size())
+      reverseUs += states[i + 1].at - states[i].at;
+  }
+  check(!forwardInBackOff, "never drives forward during the back-off");
+  check(reverseUs >= robot::kCliffMarginUs && reverseUs <= robot::kCliffMarginUs + 40000u,
+        "floor already seen: backs off the 10 cm margin only");
+  runFor(robot::kCliffSettleUs - 10000u);
+  check(states.back().mask == 0, "settles after the back-off");
   serialRoom = 64;
-  runFor(100000);
+  runFor(robot::kSettleUs + robot::kTurnMaxUs + 600000u);
+  bool pivotFirst = false;
+  for (size_t i = edgeAt; i < states.size(); ++i) {
+    if (states[i].mask == 6 || states[i].mask == 9) { pivotFirst = true; break; }
+    check(states[i].mask != 5, "after the back-off the robot pivots before driving forward");
+  }
+  check(pivotFirst, "pivots away from the edge");
   check(output.find("NAV=RUNNING MOTOR=FORWARD") != std::string::npos,
         "log shows actual running state and commanded motion");
+  check(output.find("CLIFF n=1") != std::string::npos, "log shows the finished back-off");
+  check(output.find("CLIFF_BACKOFF") != std::string::npos, "log shows the back-off reason");
+  check(output.find("NO FLOOR OR SIGNAL LOST") == std::string::npos, "an edge is not a held stop");
+  (void)edgeUs;
+  // IR stays HIGH (wire off) while driving forward: back off at most 25 cm, then held stop.
+  for (int n = 0; n < 5000 && states.back().mask != 5; ++n) runFor(1000);
+  check(states.back().mask == 5, "drives forward again");
+  runFor(500000);
+  const auto lostAt = states.size();
+  levels[16] = HIGH;
+  runFor(robot::kCliffBrakeUs + robot::kCliffMaxReverseUs + 100000u);
+  uint32_t lostReverseUs = 0;
+  for (size_t i = lostAt; i < states.size(); ++i)
+    if (states[i].mask == 10 && i + 1 < states.size())
+      lostReverseUs += states[i + 1].at - states[i].at;
+  check(lostReverseUs <= robot::kCliffMaxReverseUs + 2000u, "lost IR: backs off at most 25 cm");
+  levels[16] = LOW;
+  runFor(3000000);
+  check(states.back().mask == 0, "T28 GPIO: IR still HIGH after the back-off = held stop");
+  check(output.find("IR_HELD why=STILL_NO_FLOOR") != std::string::npos,
+        "log says why the IR stop is held");
   check(output.find("NO FLOOR OR SIGNAL LOST") != std::string::npos,
         "log shows latched IR reason after LOW");
   bool leftSeen = false, rightSeen = false;

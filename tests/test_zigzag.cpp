@@ -85,6 +85,14 @@ struct Rig {
   float overrideL = -1, overrideR = -1;
   bool silentC = false;  // v1.3: the front sonar gets no echo at all (NO_FALL)
   Decision last{Motion::Stop, StopReason::BootWait};
+  // 2026-11-29 cliff tests: the real safety interlock between the planner and the wheels, and
+  // a floor edge the sonars cannot see (the point robot = the front IR): y >= cliffY or
+  // x >= cliffX is "no floor".
+  bool safetyLayer = false;
+  float cliffY = 1e9f, cliffX = 1e9f;
+  SafetyInterlock guard;
+  Motion applied = Motion::Stop;
+  float maxY = -1e9f, maxX = -1e9f;  // farthest the IR got
   float sonar(uint8_t ch) const {
     const float phi = 90.0f + yaw + (ch == 0 ? 45.0f : ch == 2 ? -45.0f : 0.0f);
     return room.ray(x, y, phi);
@@ -99,7 +107,19 @@ struct Rig {
       if (ch == 1 && silentC) bank.record(ch, {RangeKind::NoFall, 0, now - 1000u}, now);
       else bank.record(ch, {RangeKind::Valid, d, now - 1000u}, now);
     }
-    last = zig.tick(ir, now, imu, yaw, rate);
+    if (safetyLayer) {  // like main.cpp + SafetyRuntime
+      guard.observeIr(y >= cliffY || x >= cliffX, applied, now);
+      if (guard.takeCliff()) zig.onCliff(now, guard.lastBackOffUs());
+      if (guard.recovering() || guard.fault()) {
+        last = guard.decide(Motion::Stop);
+      } else {
+        last = zig.tick(false, now, imu, yaw, rate);
+        last.motion = guard.decide(last.motion).motion;
+      }
+      applied = last.motion;
+    } else {
+      last = zig.tick(ir, now, imu, yaw, rate);
+    }
     const float dt = 0.001f;
     const float phi = (90.0f + yaw) * kPi / 180.0f;
     rate = 0;
@@ -116,6 +136,8 @@ struct Rig {
     }
     yaw += rate * dt;
     now += 1000u;
+    if (y > maxY) maxY = y;
+    if (x > maxX) maxX = x;
   }
   // Runs until pred() is true or `ms` elapsed; returns pred().
   template <class P> bool runUntil(uint32_t ms, P pred) {
@@ -823,6 +845,53 @@ int main() {
   std::puts("PASS: zigzag v1.2 (look while backing out, pivot needs 21 cm now, escape budget)");
   std::puts("PASS: zigzag v1.1 (SIDE_CLOSING, side memory while driving below a 40 cm front)");
   std::puts("PASS: zigzag v1.0 (NO_MOTION: back off and retry, DONE after 3; run time limit)");
+  {  // 2026-11-29 – floor edge across the lane (sonars see nothing): back off, lane end, shift.
+    Rig r;
+    r.room.w = 200; r.room.h = 300;
+    r.safetyLayer = true;
+    r.cliffY = 150;
+    r.x = 100; r.y = 30;
+    check(r.runUntil(8000, [&] { return r.zig.phase() == ZigPhase::Lane; }), "lane 1 starts");
+    check(r.runUntil(8000, [&] { return r.guard.recovering(); }), "IR edge starts a back-off");
+    check(r.runUntil(2000, [&] { return r.zig.cliffs() == 1; }), "planner told after the back-off");
+    check(!r.guard.fault(), "an edge is not a held stop");
+    check(r.y <= 150.0f - 9.0f && r.y >= 150.0f - 13.0f, "backed off ~10 cm behind the edge");
+    check(r.maxY < 150.5f, "the IR never went more than a few mm past the edge (no coast here)");
+    check(r.zig.step() == ZigStep::EndAssess, "the edge ends the lane like a wall");
+    check(r.runUntil(15000, [&] { return r.zig.lanes() == 2 && r.zig.phase() == ZigPhase::Lane; }),
+          "pivot, shift and lane 2 back the other way");
+    check(r.zig.fallbacks() == 0 && !r.guard.fault(), "no hand-over, no held stop");
+    check(r.maxY < 150.5f, "never drove over the edge");
+  }
+  {  // 2026-11-29 – floor edge in the sweep direction: the shift ends there (far wall); the next
+     // lane end sweeps back instead of shifting toward the invisible edge again.
+    Rig r;
+    r.room.w = 300; r.room.h = 200;
+    r.safetyLayer = true;
+    r.cliffX = 112;
+    r.x = 100; r.y = 30;
+    check(r.runUntil(20000, [&] { return r.zig.cliffs() == 1; }), "shift reaches the edge");
+    check(r.runUntil(15000, [&] { return r.zig.lanes() == 2 && r.zig.phase() == ZigPhase::Lane; }),
+          "lane 2 starts after the edge ended the shift");
+    check(r.zig.farWall(), "the edge counts as the far wall");
+    check(r.runUntil(20000, [&] { return r.zig.lanes() == 3 && r.zig.phase() == ZigPhase::Lane; }),
+          "lane 3 starts");
+    check(r.zig.cliffs() == 1 && r.zig.flips() >= 1, "swept back: no second run at the edge");
+    check(r.maxX < 112.5f && !r.guard.fault(), "never over the edge, no held stop");
+  }
+  {  // 2026-11-29 – edge right after the pivot at a lane start (no straight floor behind): held.
+    Rig r;
+    r.room.w = 200; r.room.h = 300;
+    r.safetyLayer = true;
+    r.cliffY = 30.0f + 34.0f * 0.1f;  // 3.4 cm ahead: reached after 0.1 s forward
+    r.x = 100; r.y = 30;
+    check(r.runUntil(8000, [&] { return r.guard.fault(); }), "edge without known floor behind");
+    check(r.guard.faultWhy() == IrFaultWhy::ShortPath, "held: SHORT_PATH");
+    const float y = r.y;
+    r.runUntil(3000, [] { return false; });
+    check(r.y == y, "held stop: the robot does not move again");
+  }
+  std::puts("PASS: zigzag floor edge (back-off then lane end / far wall, sweep back, SHORT_PATH held)");
   std::puts("PASS: zigzag v4/v5 (side memory through realign, MPU recalibration wait, 8 deg"
             " realign, DONE after 2nd flip / edge start, IR in DONE, front stop, half-turn side"
             " and retry, far wall without pivot)");

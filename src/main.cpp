@@ -7,6 +7,7 @@
 #include "robot_mode.hpp"
 #include "zigzag.hpp"
 #include "wifi_log.hpp"
+#include <cstdio>
 #ifdef ARDUINO_ARCH_ESP32
 #include <esp_system.h>
 #endif
@@ -23,6 +24,28 @@ int zzPhase = -1, zzStep = -1, zzCal = -1;
 #endif
 robot::ImuRuntime imu;
 bool brownoutHold = false;  // v1.4: started after a BROWNOUT reset (ROBOT_BROWNOUT_HOLD)
+
+// 2026-11-29 cliff back-off (safety_interlock.hpp): one log line per finished back-off and
+// one when the IR stop is held (why). Returns true while the safety layer backs off an edge
+// (the planner is not ticked then). `onCliff` tells the planner a back-off just finished.
+bool loggedIrHeld = false;
+template <typename OnCliff>
+bool cliffStep(const robot::Decision& ir, OnCliff onCliff) {
+  char line[96];
+  if (safety.takeCliff()) {
+    const uint32_t backedUs = safety.lastCliffBackOffUs();
+    onCliff(micros(), backedUs);
+    snprintf(line, sizeof line, "CLIFF n=%u backed_ms=%lu: floor edge, backed off, turning away\n",
+             static_cast<unsigned>(safety.cliffs()), static_cast<unsigned long>(backedUs / 1000u));
+    logger.note(line);
+  }
+  if (!loggedIrHeld && ir.reason == robot::StopReason::NoFloorOrIrSignalLost) {
+    snprintf(line, sizeof line, "IR_HELD why=%s: stopped until reset\n",
+             robot::irFaultWhyName(safety.irFaultWhy()));
+    loggedIrHeld = logger.note(line);
+  }
+  return ir.reason == robot::StopReason::CliffRecovery;
+}
 
 // Real output level of motor pins GPIO4..7 (bit0 = GPIO4), for diagnostics only.
 uint8_t motorPins() {
@@ -104,7 +127,10 @@ void loop() {
 #if ROBOT_ZIGZAG_MODE
   const float yaw = imu.yawDeg();
   const float rate = imu.tracker().rateDps();
-  const auto request = controlFault ? ir : zig.tick(floorFault, issuedUs, imu.status(), yaw, rate);
+  const bool backingOff = cliffStep(ir, [](uint32_t now, uint32_t backedUs) { zig.onCliff(now, backedUs); });
+  const auto request = controlFault ? ir
+                     : backingOff ? robot::Decision{robot::Motion::Stop, robot::StopReason::CliffRecovery}
+                     : zig.tick(floorFault, issuedUs, imu.status(), yaw, rate);
   const auto decision = safety.tick(request.motion, request.reason, issuedUs,
                                    zig.motionBounded(), zig.motionDeadlineUs());
   // Catch an IR fault first sampled by the final motor-output guard too.
@@ -151,8 +177,10 @@ void loop() {
     }
   }
 #else
+  const bool backingOff = cliffStep(ir, [](uint32_t now, uint32_t) { drive.onCliff(now); });
   // v1.4: after a BROWNOUT reset nothing drives (an IR fault is still latched and logged).
   const auto request = controlFault ? ir
+                     : backingOff ? robot::Decision{robot::Motion::Stop, robot::StopReason::CliffRecovery}
                      : brownoutHold ? (floorFault ? drive.tick(true, issuedUs)
                                                   : robot::Decision{robot::Motion::Stop,
                                                                     robot::StopReason::NavigationWait})

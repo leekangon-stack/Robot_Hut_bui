@@ -248,6 +248,12 @@ class ZigzagDrive {
   // v1.4: stop for good before driving (phase DONE, why = `why`); the IR check still latches.
   // main.cpp calls it after a BROWNOUT reset (see ROBOT_BROWNOUT_HOLD).
   void hold(const char* why);
+  // 2026-11-29: the safety layer just backed off a floor edge (IR, safety_interlock.hpp) by
+  // backedUs of reverse motor time. The edge counts as a wall ahead: a lane ends there
+  // (EndAssess), a shift ends at the far wall; the reactive mode pivots away.
+  // main.cpp does not tick the planner while the safety layer backs off.
+  void onCliff(uint32_t nowUs, uint32_t backedUs);
+  uint16_t cliffs() const { return cliffs_; }
 
   ZigPhase phase() const { return phase_; }
   ZigStep step() const { return step_; }
@@ -357,5 +363,8 @@ class ZigzagDrive {
   float closePrevCm_[2] = {0, 0};        // last side sample seen in this lane [0 L, 1 R]
   uint32_t closePrevUs_[2] = {0, 0};     // its trigger time
   uint16_t closingStops_ = 0;
+  bool cliffAhead_ = false;      // the shift ended at a floor edge (far wall, see onCliff)
+  bool farCliff_ = false;        // farWall_ comes from a floor edge (no sonar confirmation)
+  uint16_t cliffs_ = 0;
 };
 }  // namespace robot

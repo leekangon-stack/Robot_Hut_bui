@@ -269,6 +269,7 @@ bool ZigzagDrive::flipSweep() {
   if (++flipsInRegion_ >= kZzFlipsPerRegion) return false;
   flippedThisEnd_ = true;
   farWall_ = false;  // that wall is behind the new sweep direction
+  farCliff_ = false;
   sweepHeading_ = norm(sweepHeading_ + 180.0f);
   return true;
 }
@@ -327,6 +328,8 @@ Decision ZigzagDrive::handOver(const char* why, uint32_t nowUs, uint32_t minUs) 
   flipsInRegion_ = 0;
   startedAtEdge_ = false;
   farWall_ = false;
+  farCliff_ = false;
+  cliffAhead_ = false;
   avoidTurnDir_ = 0;
   escaping_ = false;
   escapedCm_ = popCm_ = 0;
@@ -342,6 +345,48 @@ Decision ZigzagDrive::regionDone(uint32_t nowUs) {
   if (startedAtEdge_) return finish("EDGE_DONE");
   if (regions_ >= kZzDoneRegions) return finish("REGION_DONE");
   return handOver("REGION_DONE", nowUs, kZzExploreUs);  // wander to another region
+}
+
+void ZigzagDrive::onCliff(uint32_t nowUs, uint32_t backedUs) {
+  if (!initialized_) begin(nowUs);
+  ++cliffs_;
+  switch (phase_) {
+    case ZigPhase::Boot:
+    case ZigPhase::Done:
+    case ZigPhase::FaultHeld:
+      return;
+    case ZigPhase::Fallback:
+    case ZigPhase::ReactiveOnly:
+      handOverWhy_ = "CLIFF";
+      fallbackForward_ = false;
+      fallback_.onCliff(nowUs);
+      return;
+    default:
+      break;
+  }
+  handOverWhy_ = "CLIFF";
+  if (turn_.active()) turn_.abort();
+  stallBaseCm_ = -1;
+  stallUs_ = 0;
+  stallForward_ = false;
+  stallBackOff_ = false;
+  brakeReverse_ = false;
+  realignPending_ = false;
+  const bool shift = phase_ == ZigPhase::Shift ||
+                     ((phase_ == ZigPhase::Settle || phase_ == ZigPhase::Recover) &&
+                      (phase_ == ZigPhase::Settle ? step_ : afterRecover_) == ZigStep::AfterShift);
+  // The back-off went back along the lane: less known floor left behind for an escape.
+  const uint32_t back = static_cast<uint32_t>(static_cast<float>(backedUs) * kZzReverseCmPerS /
+                                              kCliffForwardCmPerS);
+  laneForwardUs_ = laneForwardUs_ > back ? laneForwardUs_ - back : 0;
+  const ZigStep next = shift ? ZigStep::AfterShift : ZigStep::EndAssess;
+  if (shift) cliffAhead_ = true;
+  // Side memory is kept: it only makes the pivot-room checks stricter.
+  if (phase_ == ZigPhase::Recover) {
+    afterRecover_ = next;  // the sonar recovery goes on; the lane end follows it
+    return;
+  }
+  settle(next, nowUs);
 }
 
 void ZigzagDrive::hold(const char* why) {
@@ -678,8 +723,11 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
         startedAtEdge_ = true;
       // The last shift ended at the far wall and that wall runs beside this lane: no shift is
       // possible in this direction, so do not pivot toward it (see kZzFarWallSideCm).
-      const bool farWallHere = farWall_ && sideMemory(toLeft) < kZzFarWallSideCm;
+      // A floor edge (2026-11-29) is invisible to the sonars: the side memory cannot confirm
+      // it, so the edge that ended the last shift is trusted as it is.
+      const bool farWallHere = farWall_ && (farCliff_ || sideMemory(toLeft) < kZzFarWallSideCm);
       farWall_ = false;
+      farCliff_ = false;
       if (!room(toLeft) || farWallHere) {
         ++pivotBlocked_;
         // A wall right beside us on the sweep side: the room ends there, sweep back.
@@ -715,7 +763,9 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
     }
     case ZigStep::AfterShift: {
       // Still facing the sweep direction: is there room for one more shift after this lane?
-      farWall_ = c < kZzShiftMinFrontCm;
+      farWall_ = c < kZzShiftMinFrontCm || cliffAhead_;  // a floor edge is a far wall too
+      farCliff_ = cliffAhead_;
+      cliffAhead_ = false;
       laneHeading_ = norm(laneHeading_ + 180.0f);
       ++lanes_;
       forgetSides();  // a new lane: the walls beside it are new

@@ -47,6 +47,9 @@ class BootDrive {
   // usual. Budgets start fresh and the first move is a pivot (never straight back into the
   // obstacle that caused the hand-over). Does not clear a held IR fault.
   void resume(uint32_t nowUs);
+  // 2026-11-29: the safety layer backed off a floor edge (IR): stop, settle, fresh sweep and
+  // pivot first (never straight on toward the edge), like a hand-over.
+  void onCliff(uint32_t nowUs) { resume(nowUs); }
   bool motionBounded() const {
     return escaping_ || nudge_.active() || phase_ == DrivePhase::Reversing ||
            phase_ == DrivePhase::TurningLeft || phase_ == DrivePhase::TurningRight;

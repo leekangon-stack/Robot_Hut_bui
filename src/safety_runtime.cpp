@@ -34,7 +34,7 @@ void SafetyRuntime::begin() {
     pinMode(pin, OUTPUT);
   }
   pinMode(kIrPin, INPUT_PULLUP);
-  interlock_.observeIr(digitalRead(kIrPin) == HIGH);
+  interlock_.observeIr(digitalRead(kIrPin) == HIGH, Motion::Stop, micros());
   initialized_ = true;
 #ifdef ARDUINO_ARCH_ESP32
   esp_timer_create_args_t args{};
@@ -58,12 +58,19 @@ void SafetyRuntime::apply(Decision result) {
 }
 // Called with mux_ held by either the control loop or the timer task.
 Decision SafetyRuntime::guardLocked() {
-  if (applied_ != Motion::Stop && micros() - renewedUs_ >= 50000u) timedOut_ = true;
-  if (bounded_ && applied_ != Motion::Stop &&
+  // A cliff back-off is driven and time-limited by the interlock itself (also from this 5 ms
+  // timer), so the 50 ms command renewal and planner deadlines do not apply to it.
+  const bool backingOff = interlock_.recovering();
+  if (!backingOff && applied_ != Motion::Stop && micros() - renewedUs_ >= 50000u) timedOut_ = true;
+  if (!backingOff && bounded_ && applied_ != Motion::Stop &&
       static_cast<int32_t>(micros() - deadlineUs_) >= 0) deadlineExpired_ = true;
-  interlock_.observeIr(digitalRead(kIrPin) == HIGH);
+  interlock_.observeIr(digitalRead(kIrPin) == HIGH, applied_, micros());
+  if (interlock_.recovering()) {  // planner motion / deadline end with the back-off
+    bounded_ = false;
+    deadlineExpired_ = false;
+  }
   Decision result = interlock_.decide(applied_);
-  if (timedOut_ && result.reason == StopReason::None)
+  if (timedOut_ && (result.reason == StopReason::None || result.reason == StopReason::CliffRecovery))
     result = {Motion::Stop, StopReason::ControlTimeout};
   if (deadlineExpired_ && result.reason == StopReason::None)
     result = {Motion::Stop, StopReason::Settling};
@@ -113,8 +120,40 @@ Decision SafetyRuntime::tick(Motion requested, StopReason inhibit, uint32_t issu
       result = {requested, StopReason::None};
     }
     apply(result);
+  } else if (result.reason == StopReason::CliffRecovery && now - issuedUs < 50000u) {
+    renewedUs_ = issuedUs;  // the loop is alive; its own request is ignored while backing off
   }
   portEXIT_CRITICAL(&mux_);
   return result;
+}
+bool SafetyRuntime::cliffRecovering() {
+  portENTER_CRITICAL(&mux_);
+  const bool r = interlock_.recovering();
+  portEXIT_CRITICAL(&mux_);
+  return r;
+}
+bool SafetyRuntime::takeCliff() {
+  portENTER_CRITICAL(&mux_);
+  const bool r = interlock_.takeCliff();
+  portEXIT_CRITICAL(&mux_);
+  return r;
+}
+IrFaultWhy SafetyRuntime::irFaultWhy() {
+  portENTER_CRITICAL(&mux_);
+  const IrFaultWhy r = interlock_.faultWhy();
+  portEXIT_CRITICAL(&mux_);
+  return r;
+}
+uint16_t SafetyRuntime::cliffs() {
+  portENTER_CRITICAL(&mux_);
+  const uint16_t r = interlock_.cliffs();
+  portEXIT_CRITICAL(&mux_);
+  return r;
+}
+uint32_t SafetyRuntime::lastCliffBackOffUs() {
+  portENTER_CRITICAL(&mux_);
+  const uint32_t r = interlock_.lastBackOffUs();
+  portEXIT_CRITICAL(&mux_);
+  return r;
 }
 }  // namespace robot

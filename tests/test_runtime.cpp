@@ -155,7 +155,8 @@ int main() {
   loop();
   requireStopped("CV01 standalone firmware never starts motors");
   levels[16] = HIGH;
-  for (int i = 0; i < 10; ++i) { nowUs += 1000; loop(); }
+  // 20 loops: the IR_HELD log line (2026-11-29) goes out before the status line.
+  for (int i = 0; i < 20; ++i) { nowUs += 1000; loop(); }
   require(output.find("NO FLOOR OR SIGNAL LOST") != std::string::npos,
           "standalone firmware exposes ambiguous IR fault");
   levels[16] = LOW;

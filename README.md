@@ -14,7 +14,7 @@ Cập nhật 14/11/2026. Robot tự đi phủ sàn theo làn zigzag bằng MPU60
 | Kẹt (`NO_MOTION`) | Lệnh tiến mà siêu âm giữa (đang đọc ≤ 60 cm) không đổi 8 cm trong 2 giây: dừng, lùi một nhịp 200 ms, thử lại làn. Kẹt 3 lần liền thì `DONE`. |
 | Hết giờ (`TIME_LIMIT`) | Sau `ROBOT_MAX_RUN_MIN` phút (mặc định 15) kể từ lúc bật nguồn thì `DONE`. |
 | `DONE` | Động cơ dừng hẳn tới khi RESET. Dòng `ZZ ... phase=DONE why=...` cho biết lý do: `REGION_DONE`, `EDGE_DONE`, `NO_MOTION`, `TIME_LIMIT`. |
-| IR không thấy sàn | Dừng giữ lỗi tới khi RESET, ở mọi giai đoạn kể cả `DONE`. |
+| IR không thấy sàn (29/11) | Đang **chạy thẳng tới**: dừng → phanh 150 ms → lùi thẳng tới khi IR thấy sàn + thêm ~10 cm (tối đa 25 cm, không quá đoạn vừa chạy thẳng) → coi như tường phía trước, quay đi (log `CLIFF n=...`). Lùi xong vẫn báo, hoặc đang quay/lùi/đứng yên, hoặc 3 mép liền mà giữa không chạy thẳng được ~70 cm → dừng giữ lỗi tới khi RESET (log `IR_HELD why=...`). |
 | MPU6050 hỏng | Chỉ né phản xạ (không zigzag). |
 
 Giới hạn cần biết:
@@ -82,7 +82,7 @@ Cập nhật 04/11/2026. Firmware vận hành tự động: **bật nguồn → 
 | Hết 8 đoạn quay chưa thấy đường | Chờ 1 giây, cấp lại lượt quay và thử tiếp |
 | Hết ngân sách lùi | Chờ rồi lùi lại 1 đoạn mỗi 5 giây; không lùi liên tục |
 | Sonar lỗi | Dừng, phục hồi 2 giây; nếu thất bại thì chờ 1 giây rồi tự mở lại cửa sổ xác nhận mới |
-| IR báo mất sàn hoặc CONTROL_TIMEOUT | Dừng giữ lỗi; xử lý nguyên nhân rồi RESET. Không tự xóa hai lỗi bảo vệ này |
+| IR báo mất sàn hoặc CONTROL_TIMEOUT | CONTROL_TIMEOUT: dừng giữ lỗi. IR: khi đang tiến thì lùi khỏi mép rồi quay (29/11, xem bảng zigzag); các trường hợp khác dừng giữ lỗi tới khi RESET |
 
 Tối đa 2 đoạn lùi (tính cả đoạn bị ngắt và đoạn thoát khóa) và 8 đoạn quay thông thường trong một lần tránh; quay bị sonar ngắt có ngân sách riêng 8. Hai giây tiến liên tục xóa ngân sách; ngoài ra ngân sách lùi trả lại 1 đoạn mỗi 5 giây và ngân sách quay được cấp lại sau mỗi chu kỳ chờ 1 giây. Vì vậy robot không đứng chờ vô hạn, còn lùi mù vẫn bị giới hạn tốc độ vào vùng sau chưa quan sát.
 

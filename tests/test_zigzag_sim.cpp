@@ -42,6 +42,14 @@ struct World {
   float w = 300, h = 250;
   std::vector<Rect> rects;
   std::vector<Circle> circles;
+  // 2026-11-29: floor holes (stair opening, step down). Not solid: the sonars and the body
+  // outline pass over them; only the floor IR (front edge centre) sees them.
+  std::vector<Rect> holes;
+  bool hole(float x, float y) const {
+    for (const auto& r : holes)
+      if (x > r.x0 && x < r.x1 && y > r.y0 && y < r.y1) return true;
+    return false;
+  }
   // Distance from point to nearest solid (walls included); negative/0 = inside.
   float clearance(float x, float y) const {
     float d = std::min(std::min(x, w - x), std::min(y, h - y));
@@ -99,6 +107,12 @@ struct Result {
   // direction without braking: current peak) - zigzag phases / reactive mode.
   unsigned hardSwitchesZz = 0, hardSwitchesReactive = 0;
   unsigned escapeOffTrack = 0;  // v1.4: escape reverse > 20 deg off the last forward heading
+  // 2026-11-29 floor holes: ms with a wheel contact point over a hole (must be 0), finished
+  // back-offs, and the held IR stop (why) if any.
+  unsigned wheelOverHoleMs = 0;
+  uint16_t cliffs = 0;
+  bool irHeld = false;
+  IrFaultWhy irWhy = IrFaultWhy::None;
   std::string lastHandOver;
 };
 
@@ -149,7 +163,9 @@ Result run(const Config& cfg, const char* ppm = nullptr, bool trace = false) {
   std::vector<uint8_t> grid(static_cast<size_t>(gw * gh), 0);  // 0 free,1 covered,2 solid,3 path
   for (int j = 0; j < gh; ++j)
     for (int i = 0; i < gw; ++i)
-      if (w.clearance((i + 0.5f) * kCell, (j + 0.5f) * kCell) <= 0) grid[j * gw + i] = 2;
+      if (w.clearance((i + 0.5f) * kCell, (j + 0.5f) * kCell) <= 0 ||
+          w.hole((i + 0.5f) * kCell, (j + 0.5f) * kCell))
+        grid[j * gw + i] = 2;  // a hole is no floor to clean either
 
   RangeBank bank{true};
   BootDrive drive{bank};
@@ -157,6 +173,9 @@ Result run(const Config& cfg, const char* ppm = nullptr, bool trace = false) {
   uint32_t now = 0;
   drive.begin(now);
   zig.begin(now);
+  // The real safety interlock (IR part) between planner and wheels, as in SafetyRuntime.
+  SafetyInterlock guard;
+  Motion applied = Motion::Stop;
 
   float x = cfg.x, y = cfg.y, th = cfg.heading;  // true pose
   float v = 0, omega = 0, turnRate = 60;
@@ -195,8 +214,22 @@ Result run(const Config& cfg, const char* ppm = nullptr, bool trace = false) {
     const float yaw = trueTurned * cfg.gyroScale + cfg.gyroBiasDps * t;
     const float rate = omega * cfg.gyroScale + cfg.gyroBiasDps;
     const bool ir = cfg.irFaultAtMs && ms >= cfg.irFaultAtMs;
-    const Decision d = cfg.zigzag ? zig.tick(ir, now, imu, yaw, rate)
-                                  : drive.tick(ir, now);
+    // Floor IR at the front edge centre (26 cm ahead of the wheel axle).
+    const bool irHole = w.hole(x + 26 * std::cos(rad(th)), y + 26 * std::sin(rad(th)));
+    guard.observeIr(irHole, applied, now);
+    if (guard.takeCliff()) {
+      if (cfg.zigzag) zig.onCliff(now, guard.lastBackOffUs());
+      else drive.onCliff(now);
+    }
+    const bool fromGuard = guard.recovering() || guard.fault();
+    Decision d{Motion::Stop, StopReason::None};
+    if (fromGuard) {
+      d = guard.decide(Motion::Stop);
+    } else {
+      d = cfg.zigzag ? zig.tick(ir, now, imu, yaw, rate) : drive.tick(ir, now);
+      d.motion = guard.decide(d.motion).motion;
+    }
+    applied = d.motion;
     const Motion m = d.motion;
     if (m != Motion::Stop && bank.health() != RangeHealth::Ready) ++res.movedWhileNotReady;
     if (m != Motion::Stop && ir) ++res.movedAfterIr;
@@ -205,7 +238,7 @@ Result run(const Config& cfg, const char* ppm = nullptr, bool trace = false) {
     if (done && !res.doneAtMs) res.doneAtMs = ms;
     if (done && m != Motion::Stop) ++res.movedWhenDone;
     // Reverse and shift are blind/bounded motions: they must export a deadline.
-    if (cfg.zigzag && (m == Motion::Reverse ||
+    if (cfg.zigzag && !fromGuard && (m == Motion::Reverse ||
                        (m == Motion::Forward && zig.phase() == ZigPhase::Shift)) &&
         !zig.motionBounded())
       ++res.unboundedBlindMs;
@@ -286,8 +319,21 @@ Result run(const Config& cfg, const char* ppm = nullptr, bool trace = false) {
       trueTurned += nth - th;
       x = nx; y = ny; th = nth;
     }
-    // Standing still after DONE is the intended end, not a deadlock.
-    if (done || std::hypot(x - px, y - py) > 1.0f || std::fabs(omega) > 5) { stillSince = ms; px = x; py = y; }
+    {  // wheel contact points (axle, +-10.5 cm)
+      const float c = std::cos(rad(th)), s = std::sin(rad(th));
+      if (w.hole(x - 10.5f * s, y + 10.5f * c) || w.hole(x + 10.5f * s, y - 10.5f * c))
+      {
+        if (!res.wheelOverHoleMs && std::getenv("ZZ_HOLES"))
+          std::printf("    WHEEL OVER HOLE %s t=%.2f pose=(%.1f,%.1f,%.1f) m=%d zz=%s/%s guard=%d\n",
+                      cfg.name, static_cast<double>(t), static_cast<double>(x),
+                      static_cast<double>(y), static_cast<double>(th), static_cast<int>(m),
+                      zigPhaseName(zig.phase()), zigStepName(zig.step()),
+                      static_cast<int>(guard.state()));
+        ++res.wheelOverHoleMs;
+      }
+    }
+    // Standing still after DONE (or a held IR stop) is the intended end, not a deadlock.
+    if (done || guard.fault() || std::hypot(x - px, y - py) > 1.0f || std::fabs(omega) > 5) { stillSince = ms; px = x; py = y; }
     res.longestStillMs = std::max(res.longestStillMs, ms - stillSince);
     if (ms == 120000u || ms == 240000u) {
       unsigned fr = 0, cv = 0;
@@ -330,6 +376,9 @@ Result run(const Config& cfg, const char* ppm = nullptr, bool trace = false) {
   res.lanes = zig.lanes(); res.fallbacks = zig.fallbacks(); res.realigns = zig.realigns();
   res.flips = zig.flips(); res.lastHandOver = zig.lastHandOver();
   res.stalls = zig.stalls();
+  res.cliffs = guard.cliffs();
+  res.irHeld = guard.fault();
+  res.irWhy = guard.faultWhy();
   if (ppm) {
     FILE* f = std::fopen(ppm, "wb");
     if (f) {
@@ -349,15 +398,20 @@ Result run(const Config& cfg, const char* ppm = nullptr, bool trace = false) {
 void print(const Config& c, const Result& r) {
   char doneText[24] = "";
   if (r.doneAtMs) std::snprintf(doneText, sizeof doneText, " DONE@%.0fs", static_cast<double>(r.doneAtMs) / 1000.0);
+  char cliffText[64] = "";
+  if (!c.world.holes.empty() || r.cliffs || r.irHeld)
+    std::snprintf(cliffText, sizeof cliffText, " cliffs=%u wheelOverHole=%ums%s%s",
+                  static_cast<unsigned>(r.cliffs), r.wheelOverHoleMs, r.irHeld ? " IR_HELD=" : "",
+                  r.irHeld ? irFaultWhyName(r.irWhy) : "");
   std::printf("%-34s %-8s 2min=%5.1f%% 4min=%5.1f%% end=%5.1f%%  bumpF=%u bumpR=%u bumpT=%u/%u  dist=%5.1fm  still_max=%4.1fs  "
-              "lanes=%u realign=%u flips=%u fallback=%u stall=%u hard=%u/%u%s%s%s\n",
+              "lanes=%u realign=%u flips=%u fallback=%u stall=%u hard=%u/%u%s%s%s%s\n",
               c.name, c.zigzag ? "ZIGZAG" : "REACTIVE", static_cast<double>(r.cov2),
               static_cast<double>(r.cov4), static_cast<double>(r.coverage),
               r.bumpsForward, r.bumpsReverse, r.bumpsTurn, r.bumpsTurnFallback, static_cast<double>(r.distance / 100.0f),
               static_cast<double>(r.longestStillMs) / 1000.0, r.lanes, r.realigns, r.flips,
               r.fallbacks, r.stalls, r.hardSwitchesZz, r.hardSwitchesReactive,
               (r.fallbacks || r.doneAtMs) ? " last=" : "",
-              (r.fallbacks || r.doneAtMs) ? r.lastHandOver.c_str() : "", doneText);
+              (r.fallbacks || r.doneAtMs) ? r.lastHandOver.c_str() : "", doneText, cliffText);
 }
 
 World emptyRoom() { return World(); }
@@ -458,6 +512,26 @@ int main() {
   irc.irFaultAtMs = 40000;
   irc.seconds = 60;
   const Result zIr = go(irc, "zz_ir.ppm");
+  // 2026-11-29: floor holes the sonars cannot see; only the front-centre IR finds them.
+  // Step down along a whole wall: the lanes meet the edge head-on (the case one IR covers).
+  Config step = base;
+  step.name = "empty + step down along a wall";
+  step.world.holes.push_back({0, 210, 300, 250});
+  const Result zStep = go(step, "zz_step.ppm");
+  Config step0 = step; step0.zigzag = false;
+  const Result rStep = go(step0, "rx_step.ppm");
+  // Informational: edges that the lanes run ALONG. One IR at the front centre cannot see an
+  // edge between its own line and a wheel (10.5 cm to the side) - needs IRs near the wheels.
+  Config stair = base;
+  stair.name = "empty + stair opening at a wall";
+  stair.world.holes.push_back({200, 0, 300, 90});
+  const Result zStair = go(stair, "zz_stair.ppm");
+  Config stair0 = stair; stair0.zigzag = false;
+  const Result rStair = go(stair0, "rx_stair.ppm");
+  Config pit = base;
+  pit.name = "empty + hole in the middle";
+  pit.world.holes.push_back({130, 100, 190, 160});
+  const Result zPit = go(pit, "zz_pit.ppm");
 
   for (const auto& p : all) {
     check(p.second.movedWhileNotReady == 0, "never moves on unconfirmed sonar ranges");
@@ -489,6 +563,14 @@ int main() {
   check(zSkew.coverage >= 55.0f, "works when started at an angle to the walls");
   (void)zDrift; (void)zDrop; (void)zSide90;
   check(zIr.distance < 1500.0f, "IR fault stops the robot");
+  check(zStep.wheelOverHoleMs == 0, "zigzag lanes meet the step head-on: no wheel over the edge");
+  // A pivot that swings the IR over the edge ends in a held stop (NOT_FORWARD, safe); the run
+  // must still have cleaned most of the room by backing off at the lane ends first.
+  check(zStep.cliffs >= 5 && zStep.cov4 >= 60.0f, "step: backed off at the lane ends, keeps cleaning");
+  (void)rStep; (void)zStair; (void)rStair; (void)zPit;
+  std::puts("NOTE: reactive mode near a step, stair opening and hole in the middle are informational: with ONE floor IR at the"
+            " front centre a lane running along an edge (edge < 10.5 cm beside the IR) can put a"
+            " wheel over it before the IR sees it (wheelOverHole > 0). Fix = IRs near both wheels.");
   check(zLost.fallbacks >= 1 && zLost.distance > 3000.0f, "MPU loss: keeps cleaning reactively");
   std::puts("NOTE: side sonars at +-90 deg leave the front corners blind (informational only);"
             " the zigzag limits assume the real diagonal (~45 deg) side sonars.");
