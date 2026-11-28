@@ -31,7 +31,6 @@ Giới hạn cần biết:
 | `ROBOT_ZIGZAG_MODE` | 1 | 1 = zigzag, 0 = chỉ né phản xạ |
 | `ROBOT_MAX_RUN_MIN` | 15 | Số phút chạy tối đa (0 = không giới hạn, tối đa 70) |
 | `ROBOT_WIFI_LOG` | 1 | 1 = phát WiFi `Robot-CV05` (mật khẩu `robotcv05`), xem log ở http://192.168.4.1; 0 = tắt WiFi |
-| `ROBOT_TURN_TEST_MODE` | 0 | 1 = chỉ đo quay 10 trái + 10 phải |
 
 ## Kiểm tra trước khi nạp
 

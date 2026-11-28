@@ -1,8 +1,7 @@
-// Host tests for the gyro turn-to-angle controller and the turn measurement mode.
+// Host tests for the gyro turn-to-angle controller.
 // A small simulator models the robot with the values measured on the floor (2026-11-06):
 // pivot rate 35..70 deg/s, coast after cut-off ~ rate * 0.042 s (turn test, 14 turns).
 #include "turn_controller.hpp"
-#include "turn_test.hpp"
 #include "yaw_tracker.hpp"
 #include <cmath>
 #include <cstdio>
@@ -196,104 +195,6 @@ static void testGeometry() {
   }
 }
 
-static void testSequence(TurnPattern pattern) {
-  Sim s;
-  s.leftDps = 62;
-  s.rightDps = 50;
-  TurnTest test;
-  test.begin(s.now, pattern);
-  int results = 0, summaries = 0;
-  float worst = 0;
-  bool movedEarly = false;
-  for (uint32_t ms = 0; ms < 200000; ++ms) {
-    const bool imuOk = ms >= 3500;  // calibrating for the first 3.5 s
-    const auto d = test.tick(s.now, imuOk, s.seenYaw, s.seenRate, false);
-    if (ms < kTurnTestStartUs / 1000 && d.motion != Motion::Stop) movedEarly = true;
-    s.step(d.motion);
-    TurnResult r;
-    if (test.takeResult(r)) {
-      ++results;
-      if (pattern == TurnPattern::Alternate) {
-        check(r.left == (r.index % 2 == 1), "turns alternate L, R");
-        check(std::fabs(r.targetDeg - (r.left ? 90.0f : 0.0f)) < 0.01f, "absolute targets H0+90 / H0");
-      } else {
-        check(r.left == (r.index <= kTurnTestPairs), "10 L in a row, then 10 R");
-        const int steps = r.index <= kTurnTestPairs ? r.index : 2 * kTurnTestPairs - r.index;
-        check(std::fabs(r.targetDeg - 90.0f * static_cast<float>(steps)) < 0.01f,
-              "same-direction targets H0+90..H0+900 and back to H0");
-      }
-      check(r.failure == TurnFailure::None, "sequence turns succeed");
-      if (std::fabs(r.errorDeg) > worst) worst = std::fabs(r.errorDeg);
-      char line[200];
-      const int n = formatTurnResult(line, sizeof line, r);
-      check(n > 0 && n < static_cast<int>(sizeof line) && std::strstr(line, "result=OK"),
-            "result line formats");
-    }
-    if (test.takeSummary()) ++summaries;
-    if (test.state() == TurnTestState::Finished && summaries) break;
-  }
-  check(!movedEarly, "no motion before the 5 s start hold");
-  check(results == 2 * kTurnTestPairs, "20 turns measured");
-  check(summaries == 1, "one summary");
-  check(test.left().count == kTurnTestPairs && test.right().count == kTurnTestPairs, "10 per side");
-  check(worst <= kTurnToleranceDeg + 0.5f, "all sequence turns near target");
-  check(std::fabs(angleDiffDeg(0.0f, s.yaw)) <= kTurnToleranceDeg + 0.5f,
-        "robot ends facing its start direction");
-  check(test.tick(s.now, true, s.seenYaw, 0, false).motion == Motion::Stop, "finished stays stopped");
-  char line[200];
-  const int n = formatTurnSummary(line, sizeof line, true, test.left());
-  check(n > 0 && n < static_cast<int>(sizeof line) && std::strstr(line, "dir=L n=10"),
-        "summary line formats");
-  std::printf("[%s] ", turnPatternName(pattern));
-  std::fputs(line, stdout);
-  formatTurnSummary(line, sizeof line, false, test.right());
-  std::printf("[%s] ", turnPatternName(pattern));
-  std::fputs(line, stdout);
-}
-
-static void testSequenceFaults() {
-  {  // IR fault mid-turn: abort for good
-    Sim s;
-    TurnTest test;
-    test.begin(0);
-    bool turned = false;
-    for (uint32_t ms = 0; ms < 7000; ++ms) {
-      const auto d = test.tick(s.now, true, s.seenYaw, s.seenRate, false);
-      if (d.motion != Motion::Stop) turned = true;
-      s.step(d.motion);
-      if (turned && ms > 6600) break;
-    }
-    check(turned && test.state() == TurnTestState::Turning, "first turn running");
-    const auto d = test.tick(s.now, true, s.seenYaw, s.seenRate, true);
-    check(d.motion == Motion::Stop && d.reason == StopReason::NoFloorOrIrSignalLost, "IR stops");
-    check(test.state() == TurnTestState::Aborted, "IR aborts test");
-    TurnResult r;
-    check(test.takeResult(r) && r.failure == TurnFailure::Aborted, "aborted turn reported");
-    check(test.takeSummary(), "summary after abort");
-    check(test.tick(s.now + 1000000u, true, s.seenYaw, 0, false).motion == Motion::Stop,
-          "never resumes after IR");
-  }
-  {  // stalled turn aborts the sequence
-    Sim s;
-    s.leftDps = 0;
-    TurnTest test;
-    test.begin(0);
-    for (uint32_t ms = 0; ms < 20000 && test.state() != TurnTestState::Aborted; ++ms)
-      s.step(test.tick(s.now, true, s.seenYaw, s.seenRate, false).motion);
-    check(test.state() == TurnTestState::Aborted, "stall aborts test");
-    TurnResult r;
-    check(test.takeResult(r) && r.failure == TurnFailure::Stalled && r.retries == kTurnMaxRetries,
-          "stall reported after retries");
-  }
-  {  // MPU never ready: never moves
-    TurnTest test;
-    test.begin(0);
-    for (uint32_t t = 0; t < 30000000u; t += 1000u)
-      check(test.tick(t, false, 0, 0, false).motion == Motion::Stop, "no IMU, no motion");
-    check(test.state() == TurnTestState::WaitImu, "still waiting for IMU");
-  }
-}
-
 static void testRandomized() {
   // Each turn gets a random speed (35..70 dps) and a random coast (0.03..0.11 s, i.e. about
   // 1..8 deg), like the spread seen on the real floor. Fixed seed: reproducible.
@@ -323,9 +224,6 @@ int main() {
   testCoastMismatch();
   testFailures();
   testGeometry();
-  testSequence(TurnPattern::Alternate);
-  testSequence(TurnPattern::SameDirection);
-  testSequenceFaults();
   std::puts("PASS: turn-to-angle (measured speeds/coast, corrections, stall retry, timeout, "
-            "IMU loss, wrap, rollover) and 10 L + 10 R sequences (alternate, same direction)");
+            "IMU loss, wrap, rollover)");
 }
