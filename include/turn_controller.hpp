@@ -21,9 +21,19 @@ constexpr uint8_t kTurnMaxCorrections = 2;
 // Motors stopped this long after every pulse before the result is measured (coast ends).
 constexpr uint32_t kTurnSettleUs = 300000UL;
 // One pulse may last at most this long (slowest measured 35 deg/s -> 90 deg in ~2.6 s).
+// A slow but moving turn (~15 deg/s, logs 16/11, 30/11) that hits it rests 0.3 s and goes on
+// (retry), so it still finishes. 2026-11-30: 6.5 s was tried with the 1.2 s stall window and
+// left out: the 2D simulation "furnished, sonar dropouts" fell 31.4 -> 26.2 % with one reverse
+// collision of the reactive mode (different turn timing); with 3.5 s every scenario is unchanged.
 constexpr uint32_t kTurnPulseMaxUs = 3500000UL;
 // Stalled: yaw moved less than kTurnStallDeg during kTurnStallUs while the motors were on.
-constexpr uint32_t kTurnStallUs = 600000UL;
+// 2026-11-30: 0.6 -> 1.2 s. Log 30/11 17:05 (174 TURN_FAILED): every pivot ran exactly
+// 600 ms, stopped 300 ms, ran 600 ms again ... - the user saw the robot only "jerk". The heavier
+// robot needs longer to break free from standstill, and each early stop throws that start
+// away. 1.2 s still flags a real stall quickly (motors at full voltage, no PWM: stalled current
+// heats the L298N and sags the battery - 6 BROWNOUT resets the same morning); a turn at
+// 15 deg/s covers ~18 deg in 1.2 s, far above kTurnStallDeg. NOT yet confirmed on the floor.
+constexpr uint32_t kTurnStallUs = 1200000UL;
 constexpr float kTurnStallDeg = 3.0f;
 // A stalled or timed-out pulse is retried after a short rest (a stop and restart often
 // gets a stuck pivot moving again). Only after kTurnMaxRetries retries does the turn fail.

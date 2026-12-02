@@ -47,6 +47,59 @@ bool cliffStep(const robot::Decision& ir, OnCliff onCliff) {
   return ir.reason == robot::StopReason::CliffRecovery;
 }
 
+#if ROBOT_WIFI_LOG
+// 2026-11-29 phone control (remote_control.hpp). The web task fills the inbox; here it becomes
+// planner actions (pause / resume / restart / e-stop) and manual motions. Manual motions go
+// through gateManual (sonar limits), RangeBank::decide and SafetyRuntime like any other.
+robot::RemoteControl remote;
+robot::RemoteInbox inbox;
+uint32_t seenTime = 0;
+uint32_t statusMs = 0;
+
+void remoteNote(const char* what) {
+  char line[64];
+  snprintf(line, sizeof line, "REMOTE %s\n", what);
+  logger.note(line);
+}
+
+// Motion while the planner is paused (phone: PAUSED or ESTOP).
+robot::Decision manualRequest(uint32_t nowUs, bool floorFault) {
+  using robot::Motion;
+  if (remote.mode() != robot::RemoteMode::Paused || brownoutHold || floorFault)
+    return {Motion::Stop, robot::StopReason::RemoteStop};
+  const Motion want = remote.manual(inbox, nowUs);
+  if (want == Motion::Stop) return {Motion::Stop, robot::StopReason::RemoteStop};
+  const Motion gated = robot::gateManual(want, ranges.sample(0).cm, ranges.sample(1).cm,
+                                         ranges.sample(2).cm);
+  if (gated == Motion::Stop) return {Motion::Stop, robot::StopReason::PathBlocked};
+  if (remote.lastApplied() == Motion::Stop) ranges.acknowledgeAssessment(nowUs);
+  return ranges.decide(gated, nowUs);
+}
+
+// Status for the page, every 100 ms.
+void publishStatus(const robot::Decision& decision, bool planner, const char* phase,
+                   const char* why, uint16_t lanes, uint32_t runUs, uint32_t limitUs, bool zz) {
+  const uint32_t ms = millis();
+  if (ms - statusMs < 100u) return;
+  statusMs = ms;
+  robot::RemoteStatus s;
+  s.mode = static_cast<uint8_t>(remote.mode());
+  snprintf(s.phase, sizeof s.phase, "%s", phase);
+  snprintf(s.why, sizeof s.why, "%s", why);
+  s.lanes = lanes;
+  s.runS = runUs / 1000000u;
+  s.limitS = limitUs / 1000000u;
+  s.held = decision.reason == robot::StopReason::NoFloorOrIrSignalLost ? 1
+         : decision.reason == robot::StopReason::ControlTimeout ? 2 : 0;
+  if (s.held == 1) snprintf(s.irWhy, sizeof s.irWhy, "%s", robot::irFaultWhyName(safety.irFaultWhy()));
+  s.brownout = brownoutHold ? 1 : 0;
+  s.cliffs = safety.cliffs();
+  s.driving = !planner && decision.motion != robot::Motion::Stop ? 1 : 0;
+  s.zigzag = zz ? 1 : 0;
+  robot::wifiRemotePublish(s);
+}
+#endif
+
 // Real output level of motor pins GPIO4..7 (bit0 = GPIO4), for diagnostics only.
 uint8_t motorPins() {
   uint8_t mask = 0;
@@ -92,6 +145,15 @@ void setup() {
   robot::wifiLogBegin();
   logger.setMirror(robot::wifiLogWrite);
   logger.note("WIFI_LOG AP=" ROBOT_WIFI_AP_SSID " page=http://192.168.4.1\n");
+#if ROBOT_ZIGZAG_MODE
+  {  // run time limit chosen on the phone (kept in flash), else ROBOT_MAX_RUN_MIN
+    const uint8_t minutes = robot::wifiRemoteLoadMinutes(ROBOT_MAX_RUN_MIN);
+    zig.setMaxRunUs(static_cast<uint32_t>(minutes) * 60000000UL);
+    char line[48];
+    snprintf(line, sizeof line, "RUN_LIMIT min=%u\n", static_cast<unsigned>(minutes));
+    logger.note(line);
+  }
+#endif
 #endif
 #ifdef ARDUINO_ARCH_ESP32
   {
@@ -112,6 +174,10 @@ void setup() {
 #endif
   }
 #endif
+#if !ROBOT_IR_ENABLED
+  // robot_mode.hpp: floor IR switched off (temporary, broken LM393): no cliff protection.
+  logger.note("IR_DISABLED: floor IR ignored (ROBOT_IR_ENABLED 0) - no drop protection\n");
+#endif
   sonar.begin();
   imu.begin(micros());  // calibrates inside the 5 s boot hold; a missing MPU never stops the robot
 }
@@ -127,12 +193,59 @@ void loop() {
 #if ROBOT_ZIGZAG_MODE
   const float yaw = imu.yawDeg();
   const float rate = imu.tracker().rateDps();
-  const bool backingOff = cliffStep(ir, [](uint32_t now, uint32_t backedUs) { zig.onCliff(now, backedUs); });
-  const auto request = controlFault ? ir
-                     : backingOff ? robot::Decision{robot::Motion::Stop, robot::StopReason::CliffRecovery}
-                     : zig.tick(floorFault, issuedUs, imu.status(), yaw, rate);
-  const auto decision = safety.tick(request.motion, request.reason, issuedUs,
-                                   zig.motionBounded(), zig.motionDeadlineUs());
+#if ROBOT_WIFI_LOG
+  robot::wifiRemoteRead(inbox);
+  if (inbox.time != seenTime) {
+    seenTime = inbox.time;
+    zig.setMaxRunUs(static_cast<uint32_t>(inbox.minutes) * 60000000UL);
+    char what[24];
+    snprintf(what, sizeof what, "TIME min=%u", static_cast<unsigned>(inbox.minutes));
+    remoteNote(what);
+  }
+  switch (remote.update(inbox, issuedUs)) {
+    case robot::RemoteAction::Pause: zig.pause(issuedUs); remoteNote("PAUSE"); break;
+    case robot::RemoteAction::EStop: zig.pause(issuedUs); remoteNote("ESTOP"); break;
+    case robot::RemoteAction::Resume: zig.resume(issuedUs); remoteNote("RESUME"); break;
+    case robot::RemoteAction::Restart:
+      remoteNote(zig.restart(issuedUs, yaw, imu.status()) ? "RUN" : "RUN refused (held)");
+      break;
+    default: break;
+  }
+  const bool planner = remote.plannerActive();
+#else
+  const bool planner = true;
+#endif
+  const bool backingOff = cliffStep(ir, [&](uint32_t now, uint32_t backedUs) {
+#if ROBOT_WIFI_LOG
+    if (!planner) { remote.noteCliff(); return; }  // driven by hand: no forward until a pivot
+#endif
+    zig.onCliff(now, backedUs);
+  });
+  robot::Decision request{robot::Motion::Stop, robot::StopReason::None};
+  bool bounded = false;
+  uint32_t deadlineUs = 0;
+  if (controlFault) {
+    request = ir;
+  } else if (backingOff) {
+    request = {robot::Motion::Stop, robot::StopReason::CliffRecovery};
+  } else if (planner) {
+    request = zig.tick(floorFault, issuedUs, imu.status(), yaw, rate);
+    bounded = zig.motionBounded();
+    deadlineUs = zig.motionDeadlineUs();
+  } else {
+#if ROBOT_WIFI_LOG
+    if (floorFault) zig.tick(true, issuedUs, imu.status(), yaw, rate);  // latch FAULT_HELD
+    request = manualRequest(issuedUs, floorFault);
+    bounded = remote.bounded();
+    deadlineUs = remote.deadlineUs();
+#endif
+  }
+  const auto decision = safety.tick(request.motion, request.reason, issuedUs, bounded, deadlineUs);
+#if ROBOT_WIFI_LOG
+  remote.applied(decision.motion, micros());
+  publishStatus(decision, planner, robot::zigPhaseName(zig.phase()), zig.lastHandOver(),
+                zig.lanes(), zig.runUs(), zig.maxRunUs(), true);
+#endif
   // Catch an IR fault first sampled by the final motor-output guard too.
   if (decision.reason == robot::StopReason::NoFloorOrIrSignalLost) {
     zig.tick(true, micros(), imu.status(), yaw, rate);
@@ -177,16 +290,55 @@ void loop() {
     }
   }
 #else
-  const bool backingOff = cliffStep(ir, [](uint32_t now, uint32_t) { drive.onCliff(now); });
+#if ROBOT_WIFI_LOG
+  robot::wifiRemoteRead(inbox);
+  switch (remote.update(inbox, issuedUs)) {
+    case robot::RemoteAction::Pause: remoteNote("PAUSE"); break;
+    case robot::RemoteAction::EStop: remoteNote("ESTOP"); break;
+    case robot::RemoteAction::Resume:
+    case robot::RemoteAction::Restart: drive.resume(issuedUs); remoteNote("RUN"); break;
+    default: break;
+  }
+  const bool planner = remote.plannerActive();
+#else
+  const bool planner = true;
+#endif
+  const bool backingOff = cliffStep(ir, [&](uint32_t now, uint32_t) {
+#if ROBOT_WIFI_LOG
+    if (!planner) { remote.noteCliff(); return; }
+#endif
+    drive.onCliff(now);
+  });
   // v1.4: after a BROWNOUT reset nothing drives (an IR fault is still latched and logged).
-  const auto request = controlFault ? ir
-                     : backingOff ? robot::Decision{robot::Motion::Stop, robot::StopReason::CliffRecovery}
-                     : brownoutHold ? (floorFault ? drive.tick(true, issuedUs)
-                                                  : robot::Decision{robot::Motion::Stop,
-                                                                    robot::StopReason::NavigationWait})
-                     : drive.tick(floorFault, issuedUs);
-  const auto decision = safety.tick(request.motion, request.reason, issuedUs,
-                                   drive.motionBounded(), drive.motionDeadlineUs());
+  robot::Decision request{robot::Motion::Stop, robot::StopReason::None};
+  bool bounded = false;
+  uint32_t deadlineUs = 0;
+  if (controlFault) {
+    request = ir;
+  } else if (backingOff) {
+    request = {robot::Motion::Stop, robot::StopReason::CliffRecovery};
+  } else if (brownoutHold) {
+    request = floorFault ? drive.tick(true, issuedUs)
+                         : robot::Decision{robot::Motion::Stop, robot::StopReason::NavigationWait};
+  } else if (planner) {
+    request = drive.tick(floorFault, issuedUs);
+    bounded = drive.motionBounded();
+    deadlineUs = drive.motionDeadlineUs();
+  } else {
+#if ROBOT_WIFI_LOG
+    if (floorFault) drive.tick(true, issuedUs);
+    request = manualRequest(issuedUs, floorFault);
+    bounded = remote.bounded();
+    deadlineUs = remote.deadlineUs();
+#endif
+  }
+  const auto decision = safety.tick(request.motion, request.reason, issuedUs, bounded, deadlineUs);
+#if ROBOT_WIFI_LOG
+  remote.applied(decision.motion, micros());
+  publishStatus(decision, planner,
+                drive.phase() == robot::DrivePhase::BootWait ? "BOOT" : "REACTIVE", "", 0,
+                micros(), 0, false);
+#endif
   // Catch an IR fault first sampled by the final motor-output guard too.
   if (decision.reason == robot::StopReason::NoFloorOrIrSignalLost) {
     drive.tick(true, micros());

@@ -101,12 +101,13 @@ static void testFailures() {
     check(c.tick(s.seenYaw, s.seenRate, true, s.now) == Motion::Stop, "failed turn stays stopped");
   }
   {  // very slow but moving (8 dps): no stall, every pulse hits the time limit
+     // (3.5 s pulses x 8 dps = 28 deg each, 3 pulses = 84 deg < 179 deg target)
     Sim s;
     s.leftDps = 8;
     TurnController c;
-    c.start(150, 0, s.now);
+    c.start(179, 0, s.now);
     uint32_t t = 0, motorOn = 0;
-    while (c.active() && t < 20000) {
+    while (c.active() && t < 30000) {
       const Motion m = c.tick(s.seenYaw, s.seenRate, true, s.now);
       if (m != Motion::Stop) ++motorOn;
       s.step(m);
@@ -117,10 +118,20 @@ static void testFailures() {
     check(motorOn <= (kTurnMaxRetries + 1u) * kTurnPulseMaxUs / 1000u,
           "each pulse bounded by the pulse limit");
   }
-  {  // wheels blocked for 1 s at the start of the turn, then free: retry completes the turn
+  {  // 2026-11-30: slow break-free (heavier robot) - blocked 1 s at the start, then free: the
+     // 1.2 s stall window keeps the motors on, no stop-and-restart ("jerking", log 30/11 17:05)
     Sim s;
     s.stuckFromUs = 0;
     s.stuckUntilUs = 1000000u;
+    const auto c = runTurn(s, 90.0f);
+    check(c.state() == TurnState::Done && c.retries() == 0,
+          "1 s slow start: no stall stop, the turn just goes on");
+    check(std::fabs(angleDiffDeg(90.0f, s.yaw)) <= kTurnToleranceDeg, "slow start reaches target");
+  }
+  {  // wheels blocked for 2 s at the start, then free: one retry completes the turn
+    Sim s;
+    s.stuckFromUs = 0;
+    s.stuckUntilUs = 2000000u;
     const auto c = runTurn(s, 90.0f);
     check(c.state() == TurnState::Done && c.retries() == 1 &&
           c.lastRetryCause() == TurnFailure::Stalled, "temporary stall: one retry, then done");

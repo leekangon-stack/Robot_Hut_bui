@@ -389,6 +389,71 @@ void ZigzagDrive::onCliff(uint32_t nowUs, uint32_t backedUs) {
   settle(next, nowUs);
 }
 
+void ZigzagDrive::pause(uint32_t) {
+  if (turn_.active()) turn_.abort();
+  runTicked_ = false;  // the paused time is not run time
+}
+
+void ZigzagDrive::resume(uint32_t nowUs) {
+  runTicked_ = false;
+  stallBaseCm_ = -1;
+  stallUs_ = 0;
+  stallForward_ = false;
+  switch (phase_) {
+    case ZigPhase::Lane: settle(ZigStep::LaneStart, nowUs); return;
+    case ZigPhase::Shift: settle(ZigStep::AfterShift, nowUs); return;
+    case ZigPhase::Reverse: brakeReverse_ = false; settle(ZigStep::EndAssess, nowUs); return;
+    case ZigPhase::Turn:
+    case ZigPhase::Settle: settle(step_, nowUs); return;
+    case ZigPhase::Fallback:
+      fallbackForward_ = false;
+      fallback_.resume(nowUs);
+      return;
+    case ZigPhase::ReactiveOnly: fallback_.resume(nowUs); return;
+    default: return;  // Boot, Recover, Done, FaultHeld go on as they were
+  }
+}
+
+bool ZigzagDrive::restart(uint32_t nowUs, float yaw, ImuStatus imu) {
+  if (!initialized_) begin(nowUs);
+  if (phase_ == ZigPhase::FaultHeld) return false;
+  if (phase_ == ZigPhase::Done && std::strcmp(handOverWhy_, "BROWNOUT") == 0) return false;
+  runUs_ = 0;
+  runTicked_ = false;
+  if (phase_ == ZigPhase::Boot) return true;  // the boot hold / MPU calibration goes on
+  if (turn_.active()) turn_.abort();
+  handOverWhy_ = "";
+  stallBackOff_ = brakeReverse_ = realignPending_ = recoverPending_ = false;
+  stallBaseCm_ = -1;
+  stallUs_ = 0;
+  stalls_ = 0;
+  flippedThisEnd_ = false;
+  flipsInRegion_ = 0;
+  regions_ = 1;
+  exploring_ = false;
+  startedAtEdge_ = farWall_ = farCliff_ = cliffAhead_ = false;
+  escaping_ = false;
+  escapedCm_ = popCm_ = 0;
+  avoidTurnDir_ = 0;
+  reverses_ = blockedStarts_ = 0;
+  laneForwardUs_ = 0;  // the floor behind is unknown after driving by hand
+  if (imu != ImuStatus::Ready) {
+    handOverWhy_ = "NO_IMU";
+    phase_ = ZigPhase::ReactiveOnly;
+    fallback_.resume(nowUs);
+    return true;
+  }
+  ranges_.requireReady(nowUs);
+  h0_ = norm(yaw);
+  laneHeading_ = h0_;
+  sweepHeading_ = norm(h0_ - 90.0f);
+  escapeHeading_ = h0_;
+  lanes_ = 1;
+  forgetSides();
+  settle(ZigStep::LaneStart, nowUs);
+  return true;
+}
+
 void ZigzagDrive::hold(const char* why) {
   if (phase_ == ZigPhase::FaultHeld) return;
   finish(why);
@@ -403,9 +468,17 @@ Decision ZigzagDrive::finish(const char* why) {
 
 Decision ZigzagDrive::tick(bool irFault, uint32_t nowUs, ImuStatus imu, float yaw, float rate) {
   if (!initialized_) begin(nowUs);
+  // Run clock: planner time only (a long gap = paused by the phone, counted as one loop).
+  if (runTicked_) {
+    uint32_t dt = nowUs - runTickUs_;
+    if (dt > kZzMaxForwardStepUs) dt = kZzMaxForwardStepUs;
+    runUs_ += dt;
+  }
+  runTicked_ = true;
+  runTickUs_ = nowUs;
   // Run time limit (an IR fault keeps its priority: plan() latches FAULT_HELD).
   if (!irFault && phase_ != ZigPhase::FaultHeld && phase_ != ZigPhase::Done && maxRunUs_ != 0 &&
-      nowUs - bootUs_ >= maxRunUs_)
+      runUs_ >= maxRunUs_)
     return finish("TIME_LIMIT");
   return watchStall(plan(irFault, nowUs, imu, yaw, rate), nowUs);
 }

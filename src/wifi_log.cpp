@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <Preferences.h>
 #include <esp_system.h>
 #include <cstdio>
 #include <cstdlib>
@@ -17,6 +18,93 @@ portMUX_TYPE ringLock = portMUX_INITIALIZER_UNLOCKED;
 uint32_t bootId = 0;          // changes every power-on, so the page sees a restart
 WebServer* server = nullptr;
 char chunk[4096];             // one /log reply (only used by the server task)
+// Phone control: inbox written here, status written by the loop; both under remoteLock.
+RemoteInbox inbox;
+RemoteStatus status;
+portMUX_TYPE remoteLock = portMUX_INITIALIZER_UNLOCKED;
+ControlLock control;          // only used by the server task
+uint32_t lastReverseN = 0;    // press number of the last reverse pulse (repeats are ignored)
+
+uint32_t pageId() {
+  return server->hasArg("id") ? static_cast<uint32_t>(std::strtoul(server->arg("id").c_str(), nullptr, 10)) : 0;
+}
+
+// Status as JSON for the page; ctl = this page controls the robot.
+void sendStatus(bool ctl, bool ok) {
+  RemoteStatus s;
+  portENTER_CRITICAL(&remoteLock);
+  s = status;
+  const uint8_t minutes = inbox.minutes;
+  portEXIT_CRITICAL(&remoteLock);
+  char json[320];
+  std::snprintf(json, sizeof json,
+                "{\"ok\":%d,\"ctl\":%d,\"mode\":\"%s\",\"phase\":\"%s\",\"why\":\"%s\","
+                "\"lanes\":%u,\"run\":%lu,\"limit\":%lu,\"min\":%u,\"held\":%u,"
+                "\"irWhy\":\"%s\",\"brownout\":%u,\"cliffs\":%u,\"driving\":%u,"
+                "\"zigzag\":%u,\"boot\":\"%08lx\"}",
+                ok ? 1 : 0, ctl ? 1 : 0, remoteModeName(static_cast<RemoteMode>(s.mode)), s.phase,
+                s.why, static_cast<unsigned>(s.lanes), static_cast<unsigned long>(s.runS),
+                static_cast<unsigned long>(s.limitS), static_cast<unsigned>(minutes),
+                static_cast<unsigned>(s.held), s.irWhy, static_cast<unsigned>(s.brownout),
+                static_cast<unsigned>(s.cliffs), static_cast<unsigned>(s.driving),
+                static_cast<unsigned>(s.zigzag), static_cast<unsigned long>(bootId));
+  server->sendHeader("Cache-Control", "no-store");
+  server->send(200, "application/json", json);
+}
+
+// GET /s?id=<page>  ->  status (also keeps / takes the control lock).
+void handleStatus() { sendStatus(control.touch(pageId(), micros()), true); }
+
+// GET /c?id=<page>&c=estop|run|pause|resume|time[&v=minutes]
+// E-stop works from any page; the other buttons only from the page that controls.
+void handleCommand() {
+  const String c = server->arg("c");
+  const bool ctl = control.touch(pageId(), micros());
+  bool ok = false;
+  if (c == "estop" || ctl) {
+    uint8_t save = 0;
+    portENTER_CRITICAL(&remoteLock);
+    if (c == "estop") { ++inbox.estop; inbox.drive = Motion::Stop; ok = true; }
+    else if (c == "run") { ++inbox.run; ok = true; }
+    else if (c == "pause") { ++inbox.pause; inbox.drive = Motion::Stop; ok = true; }
+    else if (c == "resume") { ++inbox.resume; ok = true; }
+    else if (c == "time") {
+      const long v = server->arg("v").toInt();
+      for (uint8_t m : kRemoteMinutes)
+        if (v == m) { inbox.minutes = m; ++inbox.time; save = m; ok = true; }
+    }
+    portEXIT_CRITICAL(&remoteLock);
+    if (save) {  // flash write here on core 0: the robot loop never waits for it
+      Preferences prefs;
+      if (prefs.begin("robot", false)) {
+        prefs.putUChar("min", save);
+        prefs.end();
+      }
+    }
+  }
+  sendStatus(ctl, ok);
+}
+
+// GET /d?id=<page>&m=f|l|r|s|b&n=<press>  - manual drive. A held button is repeated every
+// ~80 ms; the loop stops when no message came for kRemoteHoldUs. b = one reverse pulse per
+// press number n.
+void handleDrive() {
+  const bool ctl = control.touch(pageId(), micros());
+  if (ctl) {
+    const String m = server->arg("m");
+    const uint32_t n = static_cast<uint32_t>(std::strtoul(server->arg("n").c_str(), nullptr, 10));
+    portENTER_CRITICAL(&remoteLock);
+    inbox.driveUs = micros();
+    if (m == "f") inbox.drive = Motion::Forward;
+    else if (m == "l") inbox.drive = Motion::TurnLeft;
+    else if (m == "r") inbox.drive = Motion::TurnRight;
+    else inbox.drive = Motion::Stop;
+    if (m == "b" && n != lastReverseN) { lastReverseN = n; ++inbox.reverse; }
+    portEXIT_CRITICAL(&remoteLock);
+  }
+  server->sendHeader("Cache-Control", "no-store");
+  server->send(200, "text/plain", ctl ? "1" : "0");
+}
 
 void handlePage() {
   server->sendHeader("Cache-Control", "no-store");
@@ -75,6 +163,9 @@ void wifiTask(void*) {
   web.on("/", HTTP_GET, handlePage);
   web.on("/log", HTTP_GET, handleLog);
   web.on("/clear", HTTP_POST, handleClear);
+  web.on("/s", HTTP_GET, handleStatus);
+  web.on("/c", HTTP_GET, handleCommand);
+  web.on("/d", HTTP_GET, handleDrive);
   web.onNotFound([] { server->send(404, "text/plain", "not found"); });
   web.begin();
   for (;;) {
@@ -87,6 +178,34 @@ void wifiTask(void*) {
 void wifiLogBegin() {
   bootId = esp_random() ^ micros();
   xTaskCreatePinnedToCore(wifiTask, "wifilog", 8192, nullptr, 1, nullptr, 0);
+}
+
+void wifiRemoteRead(RemoteInbox& out) {
+  portENTER_CRITICAL(&remoteLock);
+  out = inbox;
+  portEXIT_CRITICAL(&remoteLock);
+}
+
+void wifiRemotePublish(const RemoteStatus& s) {
+  portENTER_CRITICAL(&remoteLock);
+  status = s;
+  portEXIT_CRITICAL(&remoteLock);
+}
+
+uint8_t wifiRemoteLoadMinutes(uint8_t fallback) {
+  uint8_t m = fallback;
+  Preferences prefs;
+  if (prefs.begin("robot", true)) {
+    m = prefs.getUChar("min", fallback);
+    prefs.end();
+  }
+  bool known = false;
+  for (uint8_t k : kRemoteMinutes) known = known || m == k;
+  if (!known) m = fallback;
+  portENTER_CRITICAL(&remoteLock);
+  inbox.minutes = m;
+  portEXIT_CRITICAL(&remoteLock);
+  return m;
 }
 
 void wifiLogWrite(const char* text, std::size_t length) {

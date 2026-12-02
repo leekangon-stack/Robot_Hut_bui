@@ -1,5 +1,6 @@
 #include "safety_runtime.hpp"
 #include <Arduino.h>
+#include "robot_mode.hpp"
 #ifdef ARDUINO_ARCH_ESP32
 #include <esp_timer.h>
 #endif
@@ -7,6 +8,16 @@
 namespace robot {
 namespace {
 constexpr uint8_t kIrPin = 16;
+
+// Floor IR level as the safety layer sees it. ROBOT_IR_ENABLED 0 (robot_mode.hpp, temporary
+// while the LM393 is broken): always "floor seen".
+bool irHigh() {
+#if ROBOT_IR_ENABLED
+  return digitalRead(kIrPin) == HIGH;
+#else
+  return false;
+#endif
+}
 constexpr uint8_t kMotorPins[] = {4, 5, 6, 7};
 
 void writeMotion(Motion motion) {
@@ -34,7 +45,7 @@ void SafetyRuntime::begin() {
     pinMode(pin, OUTPUT);
   }
   pinMode(kIrPin, INPUT_PULLUP);
-  interlock_.observeIr(digitalRead(kIrPin) == HIGH, Motion::Stop, micros());
+  interlock_.observeIr(irHigh(), Motion::Stop, micros());
   initialized_ = true;
 #ifdef ARDUINO_ARCH_ESP32
   esp_timer_create_args_t args{};
@@ -64,7 +75,7 @@ Decision SafetyRuntime::guardLocked() {
   if (!backingOff && applied_ != Motion::Stop && micros() - renewedUs_ >= 50000u) timedOut_ = true;
   if (!backingOff && bounded_ && applied_ != Motion::Stop &&
       static_cast<int32_t>(micros() - deadlineUs_) >= 0) deadlineExpired_ = true;
-  interlock_.observeIr(digitalRead(kIrPin) == HIGH, applied_, micros());
+  interlock_.observeIr(irHigh(), applied_, micros());
   if (interlock_.recovering()) {  // planner motion / deadline end with the back-off
     bounded_ = false;
     deadlineExpired_ = false;

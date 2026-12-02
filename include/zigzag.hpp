@@ -223,6 +223,8 @@ constexpr float kZzStallMaxFrontCm = 60.0f;
 constexpr float kZzStallProgressCm = 8.0f;
 constexpr uint32_t kZzStallUs = 2000000UL;
 constexpr uint8_t kZzMaxStalls = 3;
+// 2026-11-29 (phone control): the clock counts only while the planner is ticked, so time
+// spent paused / driven by hand does not count; a Run from the phone restarts it.
 // v1.0: run time limit, counted from power-on: phase DONE (why=TIME_LIMIT), stopped until
 // reset. The robot cannot measure its battery (no divider on an ADC pin) and a sagging 3S pack
 // already reset the ESP32 at every motor start (2026-11-12, cells 3.88/3.78/3.96 V).
@@ -245,6 +247,17 @@ class ZigzagDrive {
   // anything else = no MPU (reactive mode).
   Decision tick(bool irFault, uint32_t nowUs, ImuStatus imu, float yawDeg, float rateDps);
   void setMaxRunUs(uint32_t us) { maxRunUs_ = us; }  // 0 = no run time limit
+  uint32_t maxRunUs() const { return maxRunUs_; }
+  uint32_t runUs() const { return runUs_; }  // planner time since boot / the last restart
+  // Phone control (2026-11-29, remote_control.hpp). While paused main.cpp does not tick the
+  // planner. pause(): stop what runs (a turn is aborted). resume(): continue - the interrupted
+  // motion is re-decided after a settle (lane -> LaneStart re-aims and goes on, shift ->
+  // AfterShift, reverse -> EndAssess), the reactive mode starts with a fresh sweep.
+  // restart(): a new zigzag from where the robot stands (also from DONE); refused (false)
+  // while FAULT_HELD or after a BROWNOUT hold. Restarts the run clock.
+  void pause(uint32_t nowUs);
+  void resume(uint32_t nowUs);
+  bool restart(uint32_t nowUs, float yawDeg, ImuStatus imu);
   // v1.4: stop for good before driving (phase DONE, why = `why`); the IR check still latches.
   // main.cpp calls it after a BROWNOUT reset (see ROBOT_BROWNOUT_HOLD).
   void hold(const char* why);
@@ -366,5 +379,7 @@ class ZigzagDrive {
   bool cliffAhead_ = false;      // the shift ended at a floor edge (far wall, see onCliff)
   bool farCliff_ = false;        // farWall_ comes from a floor edge (no sonar confirmation)
   uint16_t cliffs_ = 0;
+  uint32_t runUs_ = 0, runTickUs_ = 0;  // run clock (see setMaxRunUs)
+  bool runTicked_ = false;
 };
 }  // namespace robot

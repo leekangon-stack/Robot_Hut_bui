@@ -24,6 +24,7 @@ const char* stopReasonName(StopReason reason) {
     case StopReason::PathBlocked: return "PATH_BLOCKED";
     case StopReason::FrontTooClose: return "FRONT_TOO_CLOSE; RESET REQUIRED";
     case StopReason::CliffRecovery: return "CLIFF_BACKOFF";
+    case StopReason::RemoteStop: return "REMOTE_STOP";
   }
   return "UNKNOWN";
 }

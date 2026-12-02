@@ -7,7 +7,7 @@ enum class DrivePhase { SensorOnly, BootWait, Assess, Running, Reversing, Turnin
 enum class StopReason { None, NoFloorOrIrSignalLost, RangeInitializing,
                         RangeRecovering, RangeFault, AssessmentRequired,
                         BootWait, PathBlocked, FrontTooClose, Settling, NoEscape, AvoidanceLimit, ReverseLimit, SideBlocked, ControlTimeout, NavigationWait, SensorWait,
-                        CliffRecovery };
+                        CliffRecovery, RemoteStop };
 struct Decision {
   Motion motion;
   StopReason reason;

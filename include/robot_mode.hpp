@@ -15,7 +15,8 @@
 // ROBOT_WIFI_LOG
 //   1 = the robot makes its own WiFi (access point) and shows the live log on a web page:
 //       connect the phone/laptop to ROBOT_WIFI_AP_SSID, open http://192.168.4.1
-//       Log only (one way): the page cannot drive the robot. Serial log works as before.
+//       2026-11-29: the page also controls the robot (E-stop, run / pause / resume, run time
+//       limit, hold-to-drive) - see remote_control.hpp. Serial log works as before.
 //   0 = no WiFi at all (exactly the old firmware).
 // Transmit power is kept low (ROBOT_WIFI_TX_QDBM, 0.25 dBm steps) to limit the radio
 // current peaks: the sonar already loses its signal when the 5 V rail sags (log 10-11/11).
@@ -57,4 +58,18 @@
 //   0 = drive after any reset (old behaviour).
 #ifndef ROBOT_BROWNOUT_HOLD
 #define ROBOT_BROWNOUT_HOLD 1
+#endif
+
+// ROBOT_IR_ENABLED (2026-11-30)
+//   1 = floor IR (GPIO16, LM393) is used: HIGH = no floor -> stop / cliff back-off (normal).
+//   0 = TEMPORARY: the IR is ignored (read as "floor seen"). NO cliff / drop protection and no
+//       IR stop at all - only for a flat floor while the sensor is broken. Every boot logs
+//       IR_DISABLED and the phone page shows a warning. Set back to 1 once the sensor works.
+//   2026-11-30: the user's LM393 module is faulty -> 0 on the ESP32 for now. Host tests keep 1.
+#ifndef ROBOT_IR_ENABLED
+#ifdef ARDUINO_ARCH_ESP32
+#define ROBOT_IR_ENABLED 0
+#else
+#define ROBOT_IR_ENABLED 1
+#endif
 #endif

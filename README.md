@@ -35,23 +35,38 @@ Không dùng GPIO19/20 (USB D−/D+).
 | `DONE` | Động cơ dừng hẳn tới khi RESET. Dòng `ZZ ... phase=DONE why=...` cho biết lý do: `REGION_DONE`, `EDGE_DONE`, `NO_MOTION`, `TIME_LIMIT`, `BROWNOUT`. |
 | IR không thấy sàn (29/11) | Đang **chạy thẳng tới**: dừng → phanh 150 ms → lùi thẳng tới khi IR thấy sàn + thêm ~10 cm (tối đa 25 cm, không quá đoạn vừa chạy thẳng) → coi như tường phía trước, quay đi (log `CLIFF n=...`). Lùi xong vẫn báo, hoặc đang quay/lùi/đứng yên, hoặc 3 mép liền mà giữa không chạy thẳng được ~70 cm → dừng giữ lỗi tới khi RESET (log `IR_HELD why=...`). |
 | MPU6050 hỏng | Đọc lỗi liên tục thì tự khởi động lại bus I2C (tối đa 3 lần); hỏng hẳn thì chỉ né phản xạ (không zigzag). |
+| Điều khiển qua điện thoại (29/11) | Xem mục "Điều khiển qua điện thoại" bên dưới. Không có điện thoại thì robot vẫn tự chạy như trên. |
 
 Giới hạn cần biết:
 
 - `NO_MOTION` chỉ phát hiện khi có vật trong 60 cm phía trước (không có encoder bánh).
 - Chỉ có **1 IR ở giữa mép trước**: khi robot chạy dọc theo một mép rơi (mép nằm giữa IR và bánh xe, trong 10,5 cm) thì bánh có thể lọt trước khi IR thấy. Dùng trên sàn phẳng; nếu có bậc/cầu thang thật cần thêm 2 IR gần hai bánh.
 - Không có cảm biến phía sau: lùi luôn là chuyển động mù có giới hạn thời gian và quãng đường.
-- Robot không đo được điện áp pin, không có bản đồ, không quay về chỗ sạc. WiFi chỉ để xem log, chưa điều khiển từ điện thoại.
-- Ngưỡng `NO_MOTION`, giới hạn 15 phút, `NUDGE` 150 ms và phần xử lý mép rơi là số tính toán, chưa đo trên sàn.
+- Robot không đo được điện áp pin, không có bản đồ, không quay về chỗ sạc.
+- Ngưỡng `NO_MOTION`, giới hạn 15 phút, `NUDGE` 150 ms, phần xử lý mép rơi và điều khiển qua điện thoại chưa thử trên sàn.
+
+## Điều khiển qua điện thoại (29/11, chưa thử trên robot thật)
+
+Bật robot, nối điện thoại vào WiFi `Robot-CV05` (mật khẩu `robotcv05`), mở `http://192.168.4.1` (gõ đủ `http://`; nếu điện thoại báo "không có Internet" thì chọn giữ kết nối, hoặc tắt dữ liệu di động).
+
+| Phần | Chức năng |
+|---|---|
+| Luôn hiện | Nút **DỪNG KHẨN** và dòng trạng thái (đang chạy / tạm dừng / dừng khẩn / xong / dừng hẳn cần reset). |
+| Tab Chạy | **Chạy** = zigzag mới từ chỗ đang đứng (kể cả sau `DONE`, trừ sau `BROWNOUT` và khi dừng hẳn). **Tạm dừng** / **Tiếp tục** = đi tiếp làn đang dở; nếu đã lái tay thì bắt đầu zigzag mới. Chọn thời gian chạy 5 / 10 / 15 phút, lưu trong bộ nhớ ESP32; thời gian tạm dừng và lái tay không tính. |
+| Tab Lái tay | Giữ nút để chạy, thả là dừng. Tiến và quay vẫn bị siêu âm chặn (trước ≤ 22 cm, bên ≤ 13 cm, góc quay ≤ 10 cm). Lùi: mỗi lần bấm 1 nhịp 200 ms (~7 cm). Đổi hướng thì robot dừng 150 ms trước. Đang chạy zigzag mà bấm nút lái thì robot tự tạm dừng. Mất kết nối 0,3 giây thì dừng. Gặp mép khi lái tay: robot tự lùi, nút tiến bị khoá tới khi quay. |
+| Tab Log | Tự đọc log, hiện lỗi bằng tiếng Việt kèm cách xử lý (IR dừng hẳn, sụt nguồn, lỗi chương trình, CONTROL_TIMEOUT, siêu âm mất tín hiệu/hỏng, MPU lỗi, kẹt bánh, quay kẹt) và đoạn log quanh lỗi. Có Tải về, Chép lỗi, log đầy đủ (lọc, đánh dấu, xoá). |
+
+Chỉ một điện thoại được điều khiển (máy mở trang trước; máy đó im lặng 5 giây thì máy khác nhận). Máy khác chỉ xem, nhưng nút dừng khẩn dùng được ở mọi máy. Đang dừng khẩn thì lái tay bị khoá; bấm Tạm dừng để mở khoá mà không chạy. Mọi lệnh từ điện thoại vẫn đi qua lớp an toàn (siêu âm, IR, watchdog, deadline). Log robot có thêm dòng `REMOTE ESTOP/PAUSE/RESUME/RUN/TIME`, `RUN_LIMIT min=` lúc khởi động.
 
 ## Cấu hình (`include/robot_mode.hpp`)
 
 | Tên | Mặc định | Ý nghĩa |
 |---|---|---|
 | `ROBOT_ZIGZAG_MODE` | 1 | 1 = zigzag, 0 = chỉ né phản xạ |
-| `ROBOT_MAX_RUN_MIN` | 15 | Số phút chạy tối đa (0 = không giới hạn, tối đa 70) |
+| `ROBOT_MAX_RUN_MIN` | 15 | Số phút chạy tối đa khi chưa chọn trên điện thoại (0 = không giới hạn, tối đa 70) |
+| `ROBOT_IR_ENABLED` | 0 (tạm thời, 30/11) | 1 = dùng IR sàn (dừng / lùi khỏi mép). 0 = bỏ qua IR vì LM393 đang hỏng: **không chống rơi**, chỉ chạy sàn phẳng; log `IR_DISABLED`. Sửa xong đặt lại 1 |
 | `ROBOT_BROWNOUT_HOLD` | 1 | 1 = khởi động sau `BROWNOUT` thì đứng yên tới khi tắt/bật nguồn; 0 = chạy như thường |
-| `ROBOT_WIFI_LOG` | 1 | 1 = phát WiFi `Robot-CV05` (mật khẩu `robotcv05`), xem log ở http://192.168.4.1; 0 = tắt WiFi |
+| `ROBOT_WIFI_LOG` | 1 | 1 = phát WiFi `Robot-CV05` (mật khẩu `robotcv05`), trang điều khiển + log ở http://192.168.4.1; 0 = tắt WiFi (không điều khiển điện thoại) |
 | `ROBOT_WIFI_TX_QDBM` | 34 | Công suất phát WiFi (34 = 8,5 dBm, thấp để giảm sụt áp) |
 
 ## Cấu trúc code
@@ -65,7 +80,8 @@ Giới hạn cần biết:
 | `yaw_tracker.*`, `imu_runtime.*` | MPU6050: hiệu chuẩn, tích phân hướng, khởi động lại I2C |
 | `safety_interlock.hpp`, `safety_runtime.*` | Lớp an toàn: watchdog 5 ms, lệnh quá 50 ms bị dừng, deadline cho chuyển động mù, IR / lùi khỏi mép |
 | `range_bank.*`, `sonar_*`, `sonar_nudge.hpp` | Siêu âm: 3 mẫu hợp lệ mới cho chạy, phục hồi, `NUDGE` |
-| `status_logger.*`, `log_ring.hpp`, `wifi_log.*` | Log không chặn qua Serial và trang WiFi |
+| `status_logger.*`, `log_ring.hpp`, `wifi_log.*`, `wifi_log_page.hpp` | Log không chặn qua Serial và trang WiFi; API điều khiển `/s` `/c` `/d` |
+| `remote_control.hpp` | Điều khiển qua điện thoại: dừng khẩn, tạm dừng, lái tay giữ nút, khoá một máy |
 
 ## Kiểm tra trước khi nạp
 
@@ -89,6 +105,7 @@ Mô phỏng 2D (10 phút, v1.4): phòng trống 3 × 2,5 m 69,7 %, 4,5 × 3,5 m 
 - Phòng trống, sát tường, ngõ cụt: mỗi kịch bản ≥ 5 phút, không va chạm, không `BOOT RESET=BROWNOUT`, kết thúc bằng `DONE`.
 - Chặn bánh bằng tay khi robot cách tường 30–50 cm: phải thấy `why=NO_MOTION` sau ~2 giây, robot lùi một nhịp rồi thử lại.
 - Mép rơi: dán giấy/băng dính đen trên sàn (nếu LM393 coi màu đen là mất sàn) → robot lùi rồi quay, log `CLIFF n=1`. Rút dây IR khi đang tiến → lùi tối đa ~25 cm rồi dừng hẳn, log `IR_HELD why=STILL_NO_FLOOR`.
+- Điện thoại: dừng khẩn khi đang chạy; tạm dừng rồi tiếp tục; lái tay (giữ/thả, tắt WiFi điện thoại khi đang giữ nút → robot dừng ≤ 0,3 s); mở trang trên 2 điện thoại (máy 2 chỉ xem); đổi thời gian rồi tắt/bật nguồn xem còn nhớ. Nếu lái tay bị giật cục (lệnh tới chậm hơn 0,3 s) thì báo lại để chỉnh.
 - Đo khoảng cách giữa các làn và bề rộng vệt lau → chỉnh `kZzShiftUs`.
 
 ## Nguồn điện

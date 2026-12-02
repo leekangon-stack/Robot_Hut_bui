@@ -85,6 +85,7 @@ struct Rig {
   float overrideL = -1, overrideR = -1;
   bool silentC = false;  // v1.3: the front sonar gets no echo at all (NO_FALL)
   Decision last{Motion::Stop, StopReason::BootWait};
+  bool paused = false;  // phone pause (2026-11-29): main.cpp does not tick the planner
   // 2026-11-29 cliff tests: the real safety interlock between the planner and the wheels, and
   // a floor edge the sonars cannot see (the point robot = the front IR): y >= cliffY or
   // x >= cliffX is "no floor".
@@ -107,7 +108,9 @@ struct Rig {
       if (ch == 1 && silentC) bank.record(ch, {RangeKind::NoFall, 0, now - 1000u}, now);
       else bank.record(ch, {RangeKind::Valid, d, now - 1000u}, now);
     }
-    if (safetyLayer) {  // like main.cpp + SafetyRuntime
+    if (paused) {
+      last = {Motion::Stop, StopReason::NavigationWait};
+    } else if (safetyLayer) {  // like main.cpp + SafetyRuntime
       guard.observeIr(y >= cliffY || x >= cliffX, applied, now);
       if (guard.takeCliff()) zig.onCliff(now, guard.lastBackOffUs());
       if (guard.recovering() || guard.fault()) {
@@ -892,6 +895,67 @@ int main() {
     check(r.y == y, "held stop: the robot does not move again");
   }
   std::puts("PASS: zigzag floor edge (back-off then lane end / far wall, sweep back, SHORT_PATH held)");
+  {  // 2026-11-29 phone control – pause mid-lane, resume: same lane goes on, paused time
+     // is not run time.
+    Rig r;
+    r.room.w = 200; r.room.h = 400;
+    check(r.runUntil(8000, [&] { return r.zig.phase() == ZigPhase::Lane; }), "lane 1 starts");
+    r.runUntil(1000, [] { return false; });
+    const float y0 = r.y;
+    const uint32_t run0 = r.zig.runUs();
+    r.zig.pause(r.now);
+    r.paused = true;
+    r.runUntil(3000, [] { return false; });
+    check(r.y == y0 && r.zig.runUs() == run0, "paused: no motion, run clock stopped");
+    r.paused = false;
+    r.zig.resume(r.now);
+    check(r.zig.phase() == ZigPhase::Settle && r.zig.step() == ZigStep::LaneStart,
+          "resume: settle, then the lane start re-checks");
+    check(r.runUntil(2000, [&] { return r.zig.phase() == ZigPhase::Lane; }), "lane goes on");
+    check(r.zig.lanes() == 1 && r.zig.fallbacks() == 0, "same lane, no hand-over");
+    check(r.zig.runUs() < run0 + 2100000u, "run clock did not count the pause");
+  }
+  {  // pause during a pivot: the turn is aborted and redone after resume.
+    Rig r;
+    r.room.w = 200; r.room.h = 120;
+    check(r.runUntil(15000, [&] { return r.zig.phase() == ZigPhase::Turn; }), "a turn starts");
+    r.runUntil(300, [] { return false; });
+    r.zig.pause(r.now);
+    r.paused = true;
+    r.runUntil(1000, [] { return false; });
+    check(!r.zig.turn().active(), "pause aborts the turn");
+    r.paused = false;
+    r.zig.resume(r.now);
+    check(r.runUntil(15000, [&] { return r.zig.lanes() == 2 && r.zig.phase() == ZigPhase::Lane; }),
+          "turn redone, shift and lane 2 follow");
+    check(r.zig.fallbacks() == 0, "no hand-over after the pause");
+  }
+  {  // restart (Run from the phone): new zigzag on the current heading, also out of DONE.
+    Rig r;
+    r.room.w = 300; r.room.h = 400;
+    r.zig.setMaxRunUs(9000000u);
+    check(r.runUntil(12000, [&] { return r.zig.phase() == ZigPhase::Done; }), "time limit reached");
+    r.yaw = 37.0f;  // moved / turned by hand meanwhile
+    check(r.zig.restart(r.now, r.yaw, ImuStatus::Ready), "run accepted after TIME_LIMIT");
+    check(r.zig.runUs() == 0 && std::fabs(r.zig.laneHeadingDeg() - 37.0f) < 0.01f,
+          "run clock restarted, lane heading = where the robot faces now");
+    check(r.runUntil(3000, [&] { return r.zig.phase() == ZigPhase::Lane; }), "drives a new lane");
+    check(r.zig.lanes() == 1, "lane count starts again");
+    Rig b;
+    b.zig.hold("BROWNOUT");
+    check(!b.zig.restart(b.now, 0, ImuStatus::Ready) && b.zig.phase() == ZigPhase::Done,
+          "no run from the phone after a BROWNOUT hold (power cycle needed)");
+    Rig f;
+    f.ir = true;
+    f.runUntil(100, [] { return false; });
+    check(!f.zig.restart(f.now, 0, ImuStatus::Ready), "no run while FAULT_HELD");
+    Rig n;
+    n.runUntil(6000, [&] { return n.zig.phase() == ZigPhase::Lane; });
+    check(n.zig.restart(n.now, n.yaw, ImuStatus::Lost) && n.zig.phase() == ZigPhase::ReactiveOnly,
+          "run without a usable MPU: reactive mode");
+  }
+  std::puts("PASS: zigzag phone control (pause/resume keeps the lane, pause in a turn, run clock, "
+            "restart from DONE, refused after BROWNOUT / FAULT_HELD)");
   std::puts("PASS: zigzag v4/v5 (side memory through realign, MPU recalibration wait, 8 deg"
             " realign, DONE after 2nd flip / edge start, IR in DONE, front stop, half-turn side"
             " and retry, far wall without pivot)");
