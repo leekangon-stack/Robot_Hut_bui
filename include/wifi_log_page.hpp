@@ -75,16 +75,13 @@ main{padding:12px;display:flex;flex-direction:column;gap:10px}
 <div class="row"><button class="btn ctl" data-c="pause">⏸ Tạm dừng</button><button class="btn ctl" data-c="resume">⏭ Tiếp tục</button></div>
 <div id="tm"><div class="lbl">Thời gian chạy tối đa</div>
 <div class="seg ctl"><button data-m="5">5 phút</button><button data-m="10">10 phút</button><button data-m="15">15 phút</button></div></div>
-<div class="note">Chạy: bắt đầu zigzag mới từ chỗ đang đứng. Tiếp tục: đi tiếp làn đang dở (đã lái tay thì bắt đầu zigzag mới).<br>Đang dừng khẩn: bấm Tạm dừng để mở khoá lái tay.</div>
 </section>
 <section class="pane" id="p-drv">
-<div class="lbl">Giữ nút để chạy, thả là dừng</div>
 <div class="pad ctl">
 <span></span><button data-d="f">▲</button><span></span>
 <button data-d="l">⟲</button><button class="mid" disabled>robot</button><button data-d="r">⟳</button>
 <span></span><button data-d="b">▼</button><span></span>
 </div>
-<div class="note">⟲ ⟳ quay tại chỗ. Lùi: mỗi lần bấm ~7 cm.<br>Phía trước quá gần thì nút tiến không có tác dụng. Mất kết nối: robot tự dừng sau 0,3 giây.</div>
 </section>
 <section class="pane" id="p-log">
 <div id="iss"></div>
@@ -109,7 +106,7 @@ const mmss=s=>{s=Math.max(0,Math.round(s));return Math.floor(s/60)+':'+String(s%
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x===b));
 document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('on',p.id==='p-'+b.dataset.t));if(b.dataset.t==='log')render()});
 function status(){const st=$('st');let c='',t;
-if(!S||Date.now()-sOk>2500){t='Mất kết nối – kiểm tra WiFi Robot-CV05'}
+if(!S||Date.now()-sOk>2500){t='Mất kết nối – kiểm tra WiFi Robot Hutbui'}
 else if(S.held==1){c='r';t='Đã dừng hẳn · IR: '+(IRW[S.irWhy]||S.irWhy)+' · cần reset'}
 else if(S.held==2){c='r';t='Đã dừng hẳn · lỗi điều khiển · cần reset'}
 else if(S.brownout){c='a';t='Sụt nguồn · sạc/kiểm tra pin rồi tắt/bật nguồn'}
@@ -151,7 +148,6 @@ if(r==='BROWNOUT')add('bo','a','Robot vừa khởi động lại vì sụt ngu�
 else if(/PANIC|WDT/.test(r))add('crash','r','Robot khởi động lại vì lỗi chương trình ('+r+')','Bấm Tải về và gửi log để kiểm tra.',abs);return}
 if((m=/IR_HELD why=(\w+)/.exec(l))){const w=m[1],fx={NOT_FORWARD:'Robot có bị nhấc lên, hoặc đứng sát mép khi quay? Kiểm tra dây IR GPIO16 rồi reset.',SHORT_PATH:'Đưa robot ra xa mép rồi reset.',STILL_NO_FLOOR:'Có thể dây IR tuột hoặc robot bị nhấc lên. Kiểm tra dây GPIO16 rồi reset.',TOO_MANY_EDGES:'Robot bị mép vây quanh: đưa ra chỗ rộng rồi reset.'};
 add('ir','r','IR dừng hẳn: '+(IRW[w]||w),fx[w]||'Kiểm tra cảm biến IR rồi reset.',abs);return}
-if(l.startsWith('IR_DISABLED'))add('irOff','a','Cảm biến IR sàn đang TẮT: robot không chống rơi','Chỉ chạy trên sàn phẳng. Sửa xong LM393 thì đặt ROBOT_IR_ENABLED 1 trong robot_mode.hpp rồi nạp lại.',abs);
 if(/CONTROL_TIMEOUT/.test(l))add('ct','r','Lệnh động cơ bị treo (CONTROL_TIMEOUT)','Lỗi phần mềm: bấm Tải về, gửi log; reset để chạy tiếp.',abs);
 if(/SENSOR_FAULT/.test(l))add('sf','r','Siêu âm hỏng (SENSOR_FAULT)','Kiểm tra dây và nguồn 5V của 3 siêu âm, rồi reset.',abs);
 if(/RANGE=NO_RISE/.test(l)){A.rise++;if(A.rise>=3)add('rise','a','Siêu âm mất tín hiệu '+A.rise+' lần','Thường do nhiễu động cơ hoặc pin yếu: kiểm tra dây siêu âm, tụ chống nhiễu, pin.',abs,1)}

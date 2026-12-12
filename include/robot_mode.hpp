@@ -28,7 +28,7 @@
 #endif
 #endif
 #ifndef ROBOT_WIFI_AP_SSID
-#define ROBOT_WIFI_AP_SSID "Robot-CV05"
+#define ROBOT_WIFI_AP_SSID "Robot Hutbui"  // 2026-12-12: renamed (was Robot-CV05)
 #endif
 #ifndef ROBOT_WIFI_AP_PASS
 #define ROBOT_WIFI_AP_PASS "robotcv05"   // at least 8 characters
@@ -64,12 +64,9 @@
 //   1 = floor IR (GPIO16, LM393) is used: HIGH = no floor -> stop / cliff back-off (normal).
 //   0 = TEMPORARY: the IR is ignored (read as "floor seen"). NO cliff / drop protection and no
 //       IR stop at all - only for a flat floor while the sensor is broken. Every boot logs
-//       IR_DISABLED and the phone page shows a warning. Set back to 1 once the sensor works.
-//   2026-11-30: the user's LM393 module is faulty -> 0 on the ESP32 for now. Host tests keep 1.
+//       IR_DISABLED (the phone page no longer shows a warning for it, 2026-12-12).
+//   2026-11-30: the user's LM393 module was faulty -> 0 on the ESP32 for a while.
+//   2026-12-12: back to 1 on the ESP32 (user request).
 #ifndef ROBOT_IR_ENABLED
-#ifdef ARDUINO_ARCH_ESP32
-#define ROBOT_IR_ENABLED 0
-#else
 #define ROBOT_IR_ENABLED 1
-#endif
 #endif

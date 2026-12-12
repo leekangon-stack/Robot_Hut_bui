@@ -47,7 +47,7 @@ Giới hạn cần biết:
 
 ## Điều khiển qua điện thoại (29/11, chưa thử trên robot thật)
 
-Bật robot, nối điện thoại vào WiFi `Robot-CV05` (mật khẩu `robotcv05`), mở `http://192.168.4.1` (gõ đủ `http://`; nếu điện thoại báo "không có Internet" thì chọn giữ kết nối, hoặc tắt dữ liệu di động).
+Bật robot, nối điện thoại vào WiFi `Robot Hutbui` (mật khẩu `robotcv05`), mở `http://192.168.4.1` (gõ đủ `http://`; nếu điện thoại báo "không có Internet" thì chọn giữ kết nối, hoặc tắt dữ liệu di động).
 
 | Phần | Chức năng |
 |---|---|
@@ -64,9 +64,9 @@ Chỉ một điện thoại được điều khiển (máy mở trang trước; 
 |---|---|---|
 | `ROBOT_ZIGZAG_MODE` | 1 | 1 = zigzag, 0 = chỉ né phản xạ |
 | `ROBOT_MAX_RUN_MIN` | 15 | Số phút chạy tối đa khi chưa chọn trên điện thoại (0 = không giới hạn, tối đa 70) |
-| `ROBOT_IR_ENABLED` | 0 (tạm thời, 30/11) | 1 = dùng IR sàn (dừng / lùi khỏi mép). 0 = bỏ qua IR vì LM393 đang hỏng: **không chống rơi**, chỉ chạy sàn phẳng; log `IR_DISABLED`. Sửa xong đặt lại 1 |
+| `ROBOT_IR_ENABLED` | 1 | 1 = dùng IR sàn (dừng / lùi khỏi mép). 0 = bỏ qua IR (khi cảm biến hỏng): **không chống rơi**, chỉ chạy sàn phẳng; log `IR_DISABLED` |
 | `ROBOT_BROWNOUT_HOLD` | 1 | 1 = khởi động sau `BROWNOUT` thì đứng yên tới khi tắt/bật nguồn; 0 = chạy như thường |
-| `ROBOT_WIFI_LOG` | 1 | 1 = phát WiFi `Robot-CV05` (mật khẩu `robotcv05`), trang điều khiển + log ở http://192.168.4.1; 0 = tắt WiFi (không điều khiển điện thoại) |
+| `ROBOT_WIFI_LOG` | 1 | 1 = phát WiFi `Robot Hutbui` (mật khẩu `robotcv05`), trang điều khiển + log ở http://192.168.4.1; 0 = tắt WiFi (không điều khiển điện thoại) |
 | `ROBOT_WIFI_TX_QDBM` | 34 | Công suất phát WiFi (34 = 8,5 dBm, thấp để giảm sụt áp) |
 
 ## Cấu trúc code
