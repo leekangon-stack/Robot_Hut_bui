@@ -70,3 +70,16 @@
 #ifndef ROBOT_IR_ENABLED
 #define ROBOT_IR_ENABLED 1
 #endif
+
+// ROBOT_LEFT_MOTOR_REVERSED (2026-12-18)
+//   1 = the motor on L298N IN1/IN2 (GPIO4/5 = the LEFT wheel: turn left 0110 drives it
+//       backward) is wired the other way round. The firmware swaps GPIO4 and GPIO5, so every
+//       command keeps its meaning and the log still prints PINS=1010 for forward.
+//   0 = wiring as before 18/12.
+//   2026-12-18: new motors fitted. Phone test: forward -> turned LEFT, left -> forward,
+//   reverse -> turned RIGHT (one pulse), right -> backward = exactly the IN1/IN2 motor running
+//   backward while the IN3/IN4 motor is right. Swapping that motor's two wires at OUT1/OUT2 of
+//   the L298N fixes the same thing in hardware - then set this back to 0.
+#ifndef ROBOT_LEFT_MOTOR_REVERSED
+#define ROBOT_LEFT_MOTOR_REVERSED 1
+#endif

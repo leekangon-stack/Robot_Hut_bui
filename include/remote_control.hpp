@@ -26,9 +26,10 @@ constexpr uint32_t kRemoteHoldUs = 300000UL;
 // The phone that controls keeps the lock while it sends anything (status every 0.5 s);
 // silent this long = another phone may take over.
 constexpr uint32_t kRemoteLockUs = 5000000UL;
-// One manual reverse pulse: same 200 ms as the zigzag reverse (35 cm/s measured 2026-11-11
-// -> ~7 cm), blind (no rear sensor), with a deadline in the safety layer.
-constexpr uint32_t kRemoteReverseUs = 200000UL;
+// One manual reverse pulse: same as the zigzag reverse, blind (no rear sensor), with a deadline
+// in the safety layer. 2026-12-15: 200 -> 300 ms (user request): with the suction motor 200 ms
+// moved only ~3.6 cm (log 15/12), 300 ms should give ~5.5..6 cm.
+constexpr uint32_t kRemoteReverseUs = 300000UL;
 // Stop at least this long between two different manual motions (no wheel reversal at full
 // voltage, same reason as v1.4 brakeReverse_).
 constexpr uint32_t kRemoteBrakeUs = 150000UL;

@@ -101,10 +101,15 @@ void publishStatus(const robot::Decision& decision, bool planner, const char* ph
 #endif
 
 // Real output level of motor pins GPIO4..7 (bit0 = GPIO4), for diagnostics only.
+// With ROBOT_LEFT_MOTOR_REVERSED the GPIO4/GPIO5 levels are swapped back, so PINS= keeps
+// the documented meaning (1010 forward, 0101 reverse, 0110 left, 1001 right).
 uint8_t motorPins() {
   uint8_t mask = 0;
   for (uint8_t i = 0; i < 4; ++i)
     if (digitalRead(4 + i) == HIGH) mask |= static_cast<uint8_t>(1u << i);
+#if ROBOT_LEFT_MOTOR_REVERSED
+  mask = static_cast<uint8_t>((mask & 0xCu) | ((mask & 1u) << 1) | ((mask >> 1) & 1u));
+#endif
   return mask;
 }
 

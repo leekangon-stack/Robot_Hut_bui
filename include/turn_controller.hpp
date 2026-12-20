@@ -11,9 +11,14 @@ namespace robot {
 //   (14 measured turns; 0.065 left every turn ~1.1 deg short).
 // So the turn is cut early by a lead that grows with the current rate:
 //   lead = |rate| * kTurnCoastSec, clamped to [kTurnLeadMinDeg, kTurnLeadMaxDeg].
-constexpr float kTurnCoastSec = 0.045f;     // ~2.7 deg coast at ~60 deg/s
+// 2026-12-20: 0.045 -> 0.19 s and lead max 8 -> 30 deg (user approved). New motors (fitted 18/12),
+// floor log 20/12 22:33: pivot ~120..150 deg/s (was 60..70) and after the cut the robot kept
+// turning 20..28 deg (coast / rate at cut = 0.17..0.23 s; correction pulses ~0.14..0.2 s). With
+// 0.045 s and an 8 deg cap every 90 deg turn overshot by ~20 deg and needed both corrections
+// (left-right-left, 2.1..2.4 s per turn, 5 of 8 turns still > 3 deg off). 0.19 x 150 = 28.5 deg.
+constexpr float kTurnCoastSec = 0.19f;      // ~23 deg coast at ~120 deg/s
 constexpr float kTurnLeadMinDeg = 1.0f;
-constexpr float kTurnLeadMaxDeg = 8.0f;
+constexpr float kTurnLeadMaxDeg = 30.0f;
 // Final error accepted without a correction pulse.
 constexpr float kTurnToleranceDeg = 3.0f;
 // At most this many short correction pulses after the main pulse (either direction).

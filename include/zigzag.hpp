@@ -31,20 +31,64 @@ namespace robot {
 // needed a backup. 22 cm -> it should end ~10..15 cm from the wall. (24 was proposed; the 2D
 // simulation then lost ~10 % coverage in the furnished room, below the reactive mode; 22 keeps
 // v4 coverage: empty 69.5 %, furnished 32.5 %, 4.5 x 3.5 m 72.3 %.)
-constexpr float kZzFrontStopCm = 22.0f;     // lane / shift: stop at this front distance
-// A lane only starts with this much room ahead (stop + 6 cm, as before: was 25 with stop 18).
-constexpr float kZzFrontStartCm = 28.0f;
+// 2026-12-12: 22 -> 18 (user request: get closer to walls). Floor log 12/12 (caster fitted):
+// stops decided at a front reading of 19.2..23.3 cm settled at 15.6..17.9 cm (21.8 -> 17.9,
+// 22.1 -> 16.1, 20.4 -> 15.9, 23.3 -> 16.8, 19.2 -> 15.6: 3.6..6.5 cm of coast), i.e. ~16 cm
+// from the wall while a pivot needs only ~2 cm ahead (28 cm corner circle - 26 cm axle) + 3 cm
+// margin. 18 should end ~12 cm from the wall (v4 with 18 once ended 5..8 cm, weak battery and
+// no caster then). Not re-simulated (user no longer uses the simulation).
+// 2026-12-17: 18 -> 10 (user request: the robot ends far from the wall, a pivot has room to
+// spare ahead; wanted ~5 cm). A stop decided at threshold T ends ~T - 5 cm: each sonar is
+// sampled every ~0.2 s (~4 cm at the 20.5 cm/s measured on 15/12 with the suction motor), and
+// the robot coasts ~3 cm after the stop (15/12; 3.6..6.5 cm on 12/12, lighter). 10 -> ends
+// ~3..7 cm. A threshold of 5 itself would end at the wall.
+// 2026-12-18: 10 -> 15 (user request, +5 cm on all lane/shift stop limits). New motors fitted
+// 18/12 (left one wired reversed, ROBOT_LEFT_MOTOR_REVERSED); the user sees the robot drive
+// clearly faster, so it travels further between two sonar samples and coasts further after the
+// stop (speed not measured yet: 17..21 cm/s on 17/12 with the old motors).
+// 2026-12-20: 15 -> 20 (user approved). Floor log 20/12 (new motors, firmware 18/12 with the 10
+// cm stop): forward 40..55 cm/s once up to speed (55.0 -> 15.6 cm in 1 s, 69.9 -> 18.9 cm in
+// 0.87 s; ~10..17 cm in the first 0.5 s), 2.3 x the 17..21 cm/s of 17/12. The front sonar is
+// sampled every ~0.2 s = ~9 cm of travel, and after the triggering sample the robot still moves
+// 5..7 cm (9.1 -> 2.3, 9.5 -> 3.9, 9.8 -> 3.3, 7.8 -> 2.6 cm): 5..16 cm from the last sample to
+// standstill. With 10, 7 of 9 front stops settled at <= 3.9 cm, 5 touching (2.0..2.3 cm). 20 ->
+// worst case ~4 cm, typically ~5..14 cm (~10). 15 would still touch sometimes.
+constexpr float kZzFrontStopCm = 20.0f;     // lane / shift: stop at this front distance
+// A lane only starts with this much room ahead (stop + 6 cm, as before: was 25 with stop 18,
+// 28 with stop 22, 24 with stop 18).
+// 2026-12-18: 16 -> 21 with the front stop 10 -> 15 (faster new motors, user request +5 cm).
+// 2026-12-20: 21 -> 26 with the front stop 15 -> 20 (stop + 6; speed measured 40..55 cm/s).
+constexpr float kZzFrontStartCm = 26.0f;
 // Side sonars look forward-diagonally: driving parallel to a wall (lanes along it, the shift
 // along the end wall) they read ~1.4 x the gap + offset. Lower limits than the reactive 15 cm
 // let lanes and shifts run close to walls; front limits still stop any head-on approach.
-constexpr float kZzSideStopCm = 13.0f;      // lane: stop at this side distance (~8 cm gap)
-constexpr float kZzShiftSideStopCm = 13.0f; // shift (end wall is ~25 cm beside the body)
+// 2026-12-12: lane side stop 13 -> 11 (~8 -> ~6.5 cm gap; user request). Floor log 12/12: driving
+// by hand along walls was stopped at L 9.4..12.1 / R 10.8..11.2 cm. SIDE_CLOSING still ends a
+// lane when a side reading falls fast. Shift side stop unchanged.
+// 2026-12-17: lane 11 -> 8 (gap ~4 cm = 8 x sin 45 - 1.5), shift 13 -> 10 (gap ~5.5 cm), with the
+// front stop 18 -> 10 (user request). Also the manual-drive side limit. Very close to a smooth
+// wall a 45 deg sonar may get no echo at all; SIDE_CLOSING still catches fast approaches.
+// 2026-12-18: lane 8 -> 13 (gap ~7.7 cm), shift 10 -> 15 (gap ~9 cm): new motors drive faster
+// (user request +5 cm, speed not measured yet). Also the manual-drive side limit.
+constexpr float kZzSideStopCm = 13.0f;      // lane: stop at this side distance (~7.7 cm gap)
+constexpr float kZzShiftSideStopCm = 15.0f; // shift (end wall is ~25 cm beside the body)
 // Lane end closer than this: one short backup (200 ms, ~5 cm) before pivoting. Measured
 // 2026-11-07: lanes often end 9..10 cm from the wall and a pivot that close stalled once.
-constexpr float kZzReverseTriggerCm = 11.0f;
+// 2026-12-12: 11 -> 8 with the front stop at 18 (lanes should now end ~12 cm, sometimes 8..11;
+// the pivot needs ~5 cm ahead incl. margin, and the caster is fitted since that stall).
+// 2026-12-17: 8 -> 5 with the front stop 18 -> 10 (lanes should end ~3..7 cm): the front
+// corners swing ~2..4 cm ahead of the bumper in a pivot; below 5 one pulse (~6 cm) first.
+// 2026-12-18: 5 -> 10 with the front stop 10 -> 15 (faster new motors, user request +5 cm):
+// keeps the same relation to the front stop; lane ends may now back up more often.
+constexpr float kZzReverseTriggerCm = 10.0f;
 // Sideways shift needs this much room ahead (unchanged; 32 cost ~7 % coverage in the furnished
 // simulation because fewer shifts were tried).
-constexpr float kZzShiftMinFrontCm = 28.0f;
+// 2026-12-12: 28 -> 24 with the front stop 22 -> 18 (stop + 6): the last lane runs ~4 cm closer
+// to the side wall.
+// 2026-12-17: 24 -> 16 with the front stop 18 -> 10 (stop + 6).
+// 2026-12-18: 16 -> 21 with the front stop 10 -> 15 (faster new motors, user request +5 cm).
+// 2026-12-20: 21 -> 26 with the front stop 15 -> 20 (stop + 6; speed measured 40..55 cm/s).
+constexpr float kZzShiftMinFrontCm = 26.0f;
 // v5: a half turn (>= this many degrees) may go either way: it goes to the side whose diagonal
 // sonar reads more. Log 4 (2026-11-11, 59.8 s): a 178 deg turn always went left, the left
 // sonar dropped to 4.0 cm, the retry went left again (3.6 cm) while the right read 43..50 cm.
@@ -76,13 +120,26 @@ constexpr float kZzFarWallSideCm = 35.0f;
 constexpr float kZzEscapeMaxCm = 40.0f;
 constexpr float kZzEscapeMarginCm = 5.0f;
 constexpr float kZzEscapeMaxDevDeg = 15.0f;
+// 2026-12-15 (dead-end log 12/12 16:00, t = 87..140 s): after ONE escape pulse the right
+// diagonal read 27 cm (>= 21), the robot pivoted, was cut by TURN_TOO_CLOSE at 12..17 deg and
+// handed over; the reactive mode then needed ~50 s. Driven by hand the same pocket took ~22 cm
+// of reversing (sides 16.5 / 22.5 -> 38 / 37.6) and one pivot. So while backing out and the
+// escape budget still allows another pulse, a side needs this much before the pivot; a pivot
+// of the escape still cut by TURN_TOO_CLOSE backs out further instead of handing over.
+// When the budget is used up the normal kZzPivotSideCm applies again.
+constexpr float kZzEscapePivotSideCm = 30.0f;
 // Speeds used to convert motor time to distance: forward measured 34 cm/s (2026-11-06).
 // Reverse measured 35 cm/s (2026-11-11 dead-end floor log: 4 escape pulses of 200 ms moved
 // the front reading 15.1 -> 43.0 cm, +5.6/+8.1/+7.4/+6.8 cm, ~7 cm per pulse). Was ASSUMED
 // 27 cm/s: the code then believed 21.6 cm while the robot had backed ~28 cm, using up almost
 // all of the kZzEscapeMarginCm before the lane start.
+// 2026-12-20: reverse 35 -> 30 cm/s (user approved). New motors: one 300 ms pulse moves 9 cm
+// (user, by ruler); floor log 20/12 22:33: front reading +7..14 cm per pulse, median ~10. The
+// 40 cm escape budget now allows 4 pulses (~36 cm) instead of 3. Forward stays 34 although the
+// new motors drive 40..55 cm/s: underrating the forward run keeps the backing-out limit
+// ("never further than this lane drove") on the safe side.
 constexpr float kZzForwardCmPerS = 34.0f;
-constexpr float kZzReverseCmPerS = 35.0f;
+constexpr float kZzReverseCmPerS = 30.0f;
 constexpr float kZzTurnAbortCm = 3.0f;      // any echo this close during a pivot: hand over
 // The chassis is a 40 x 30 cm rectangle that pivots about the wheel axle 26 cm behind the
 // front: the front corners sweep a ~28 cm circle, i.e. they need ~13 cm free beside the body
@@ -124,6 +181,20 @@ constexpr float kZzSideNotEndWallDrivingRatio = 0.5f;
 constexpr float kZzClosingMaxCm = 30.0f;
 constexpr float kZzClosingMinDropCm = 3.0f;
 constexpr float kZzClosingPredictCm = 5.0f;
+// 2026-12-17 (floor log 17/12, front stop 10 cm): 25 of 32 lane ends were SIDE_CLOSING, only 5
+// reached the front stop (those settled 2..5.5 cm from the wall, as wanted).
+// (1) 10 were the END WALL seen by a diagonal sonar while driving straight at it: reading
+// 1.07..1.35 x C, stop decided at C 12.5..20.7 cm, settled 8.4..18.6 cm. With the old 18 cm front
+// stop the front always fired first. A diagonal reading >= this x C fits the wall ahead (square
+// on ~1.41 x C, 30 deg off ~0.9 x C): no closing stop, the front stop ends the lane.
+constexpr float kZzClosingEndWallRatio = 0.9f;
+// (2) 4 were one bad sample: 73.9 -> 16.3 -> 69.7, 73.5 -> 19.8 -> 72.4, 54.2 -> 19.8 -> 48.6,
+// 51.4 -> 17.9 -> 48.1 cm (C 41..64 cm, lanes cut in mid-room; suspects: suction motor noise, a
+// cable/hose in front of a sonar). A fall larger than this in one sample must be confirmed by the
+// next sample of that sonar (still <= kZzClosingMaxCm) before it stops the lane: one more sample
+// (~0.2 s, ~4 cm at 17..21 cm/s). Real fast approaches on 16/11 fell 16..20 cm per sample
+// (36.7 -> 16.6, 39 -> 22.9) and still stop at once; the side stop applies to every sample.
+constexpr float kZzClosingJumpCm = 30.0f;
 // Side memory = the smallest diagonal reading of each side over the last ~60 cm of the lane,
 // counted in time the motors actually drive FORWARD (standing / pivoting does not age it):
 // 60 cm / 34 cm/s (measured 2026-11-06) = 1.8 s, kept in 6 buckets of 0.3 s (~10 cm).
@@ -150,16 +221,32 @@ constexpr float kZzPivotNowCm = 21.0f;
 // Turning by t the front corner (26 cm ahead of the axle, 15 cm beside the centre line) moves
 // sideways by 26 sin t - 15 (1 - cos t): 3.9 cm at 9 deg, 8.4 cm at 20 deg, 15 cm at 60 deg.
 // Needed diagonal = (that + kZzPivotMarginCm + 1.5 cm sonar offset) / sin 45, at least
-// kZzSideStopCm, at most kZzPivotNowCm (reached at ~23 deg). Also used for correction / retry
+// kZzPivotMinCm, at most kZzPivotNowCm (reached at ~23 deg). Also used for correction / retry
 // pulses that turn the other way (they were never checked before starting).
 constexpr float kZzPivotMarginCm = 3.0f;
+// 2026-12-12: the lower bound was kZzSideStopCm (13); that dropped to 11, the pivot room keeps 13.
+constexpr float kZzPivotMinCm = 13.0f;
 float pivotRoomCm(float turnDeg);  // diagonal reading needed on the turning side
 constexpr float kZzPivotAbortCm = 10.0f;
 // Sideways shift between lanes. Assumes ~30 cm/s forward -> ~21 cm (MUST be calibrated:
 // lane spacing should be a bit less than the cleaning width).
-constexpr uint32_t kZzShiftUs = 700000UL;
+// 2026-12-17: 700 -> 800 ms (user request: wider lanes). Log 15/12 (suction motor fitted):
+// forward ~20.5 cm/s, so 700 ms moved only ~14 cm (+ ~3 cm coast); 800 ms ~16 cm (+ coast).
+// Lane spacing vs. cleaning width still not measured.
+// 2026-12-17: 800 -> 1200 ms (user choice). Floor log 17/12: 800 ms moved only ~10 cm (forward
+// ~17 cm/s) to ~13 cm (~20.5 cm/s), coast included: moved ~ speed x (time - 0.2 s). 1200 ms
+// should give ~17..20 cm.
+// 2026-12-20: 1200 -> 600 ms (user approved). New motors (floor log 20/12): ~10..17 cm in the
+// first ~0.5 s from standstill, then 40..55 cm/s, plus ~5 cm after the stop: 1200 ms would shift
+// ~40 cm (lanes far wider than the robot, stripes left unswept). 600 ms -> ~15..22 cm, the
+// ~17..20 cm chosen on 17/12. Not measured on the floor yet.
+constexpr uint32_t kZzShiftUs = 600000UL;
 constexpr uint32_t kZzSettleUs = 200000UL;
-constexpr uint32_t kZzReverseUs = 200000UL;
+// 2026-12-15: 200 -> 300 ms. With the suction motor fitted (heavier robot) one 200 ms pulse
+// moved only ~3.6 cm (median of 214 pulses, log 15/12; 12/12 it was ~5.6 cm). 300 ms should give
+// back ~5.5..6 cm. kZzReverseCmPerS stays 35 on purpose: it over-estimates the distance, so the
+// escape budget (lane distance, also over-estimated at 34 cm/s) still stops early, never late.
+constexpr uint32_t kZzReverseUs = 300000UL;
 constexpr uint8_t kZzMaxReverses = 2;       // per lane end
 constexpr uint8_t kZzMaxBlockedStarts = 3;  // consecutive lane starts blocked at once
 // Heading hold while driving a lane: stop and re-aim exactly at the lane heading when yaw is
@@ -311,10 +398,11 @@ class ZigzagDrive {
   Decision regionDone(uint32_t nowUs);  // explore to the next region, or DONE
   // A pivot that stalled or got too close: back off / try the other sweep side before
   // giving up to the reactive mode.
-  Decision turnTrouble(const char* why, uint32_t nowUs);
+  Decision turnTrouble(const char* why, float yaw, uint32_t nowUs);
   Decision backOff(ZigStep next, uint32_t nowUs);
   // No room to pivot at the lane end: back out along the lane, or hand over (see kZzEscapeMaxCm).
   Decision tryEscape(const char* why, float yaw, uint32_t nowUs);
+  bool escapeBudgetLeft(float yaw) const;  // one more escape pulse is allowed (tryEscape rules)
   void popSides(float cm);  // backed out this far: drop the newest side memory
   bool flipSweep();  // false: region done
   bool sweepAfter(uint32_t us) const;
@@ -349,6 +437,10 @@ class ZigzagDrive {
   uint32_t bootUs_ = 0, settleUs_ = 0, motionUs_ = 0, fallbackUs_ = 0, forwardSinceUs_ = 0,
            recoverUs_ = 0;
   bool fallbackForward_ = false;
+  // 2026-12-15: the reactive forward run only counts as "freed" if the front sonar showed real
+  // motion (see the Fallback phase in plan()).
+  bool fallbackMoved_ = false;
+  float fallbackBaseCm_ = 0;
   float side_[kZzSideBuckets][2] = {};  // [bucket][0 left, 1 right]; side_[0] = newest
   uint32_t sideForwardUs_ = 0;          // forward time in the newest bucket
   uint32_t laneTickUs_ = 0;
@@ -375,6 +467,7 @@ class ZigzagDrive {
   uint16_t stallsTotal_ = 0;
   float closePrevCm_[2] = {0, 0};        // last side sample seen in this lane [0 L, 1 R]
   uint32_t closePrevUs_[2] = {0, 0};     // its trigger time
+  bool closeSuspect_[2] = {false, false};  // last sample fell > kZzClosingJumpCm: confirm next
   uint16_t closingStops_ = 0;
   bool cliffAhead_ = false;      // the shift ended at a floor edge (far wall, see onCliff)
   bool farCliff_ = false;        // farWall_ comes from a floor edge (no sonar confirmation)

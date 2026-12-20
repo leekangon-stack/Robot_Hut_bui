@@ -24,6 +24,7 @@ void BootDrive::begin(uint32_t nowUs) {
 void BootDrive::resume(uint32_t nowUs) {
   if (!initialized_) begin(nowUs);
   escaping_ = false;
+  reverseFirst_ = false;
   sideBlocked_ = false;
   sensorRetryPending_ = false;
   lastEscape_ = 0;
@@ -93,6 +94,7 @@ Decision BootDrive::startEscape(float left, float front, float right, uint32_t n
     stoppedUs_ = nowUs;  // re-evaluate on the next fresh sweep
     return {Motion::Stop, StopReason::SideBlocked};
   }
+  reverseFirst_ = false;  // a side-lock escape segment replaces a pending first reverse
   const bool leftWorse = left <= right;
   escapeChannel_ = leftWorse ? 0 : 2;
   escapeStartCm_ = leftWorse ? left : right;
@@ -317,6 +319,13 @@ Decision BootDrive::tick(bool irFault, uint32_t nowUs) {
     // Turn first: back up only when the front is too close (or no side has room to pivot).
     if (enableReverse_ && front <= kReverseTriggerCm) {
       if (!settledForEscape_) return settle(nowUs);
+      reverseFirst_ = false;
+      return reverse(nowUs);
+    }
+    // 2026-12-15: resumeReversing (dead end / NO_MOTION): one straight pulse before pivoting.
+    if (enableReverse_ && reverseFirst_) {
+      if (!settledForEscape_) return settle(nowUs);
+      reverseFirst_ = false;
       return reverse(nowUs);
     }
     if (left >= kPivotSideCm || right >= kPivotSideCm) {

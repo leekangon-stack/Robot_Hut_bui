@@ -4,9 +4,13 @@
 
 namespace robot {
 // Continuous pivot: keep turning until a path is seen, at most this long per segment.
-constexpr uint32_t kTurnMaxUs = 1000000UL;
+// 2026-12-20: 1.0 -> 0.6 s and min 0.8 -> 0.5 s (user approved). New motors (18/12) pivot
+// ~120..150 deg/s; floor log 20/12 22:33 (reactive mode): 0.8 s segments turned 65..77 deg and
+// 1.0 s segments 98..108 deg, plus ~15..20 deg coast (old motors: ~50..60 deg per segment).
+// Same log: 0.5 s ~36 deg, 0.6 s ~45..48 deg at the cut -> ~55..65 deg with the coast, as before.
+constexpr uint32_t kTurnMaxUs = 600000UL;
 // Minimum normal pivot; all hazard stops bypass this interval.
-constexpr uint32_t kTurnMinUs = 800000UL;
+constexpr uint32_t kTurnMinUs = 500000UL;
 // Confirm an opening with distinct front measurements, never repeated loop ticks.
 constexpr uint8_t kTurnClearSamples = 2;
 // Motors stay stopped at least this long after every pivot before fresh assessment.
@@ -14,7 +18,9 @@ constexpr uint32_t kSettleUs = 200000UL;
 // Started segments per avoidance; sonar-aborted segments have their own equal cap.
 constexpr uint8_t kMaxTurnSegments = 8;
 // No rear sensor: bounded escape pulses only, never reverse until an echo clears.
-constexpr uint32_t kReverseMaxUs = 200000UL;
+// 2026-12-15: 200 -> 300 ms, heavier robot (suction motor): 200 ms moved ~3.6 cm (log 15/12),
+// was ~5.6 cm on 12/12. Still at most kMaxReverseSegments pulses per kReverseRefillUs.
+constexpr uint32_t kReverseMaxUs = 300000UL;
 // Request STOP early to leave scheduling margin (GPIO tests step at 1 ms).
 constexpr uint32_t kReverseStopUs = kReverseMaxUs - 2000UL;
 constexpr uint8_t kMaxReverseSegments = 2;
@@ -50,6 +56,13 @@ class BootDrive {
   // 2026-11-29: the safety layer backed off a floor edge (IR): stop, settle, fresh sweep and
   // pivot first (never straight on toward the edge), like a hand-over.
   void onCliff(uint32_t nowUs) { resume(nowUs); }
+  // 2026-12-15: like resume, but the first move is one bounded reverse pulse (the shared,
+  // rate-limited reverse budget): the zigzag saw NO_MOTION while this planner drove forward.
+  // A dead-end hand-over (NO_PIVOT_ROOM / TOO_CLOSE) starts the same way.
+  void resumeReversing(uint32_t nowUs) {
+    resume(nowUs);
+    reverseFirst_ = enableReverse_;
+  }
   bool motionBounded() const {
     return escaping_ || nudge_.active() || phase_ == DrivePhase::Reversing ||
            phase_ == DrivePhase::TurningLeft || phase_ == DrivePhase::TurningRight;
@@ -88,6 +101,7 @@ class BootDrive {
   bool sensorRetryPending_ = false;
   bool escaping_ = false;
   bool escapeReverse_ = false;
+  bool reverseFirst_ = false;  // see resumeReversing
   uint8_t lastEscape_ = 0;  // 0 none, 1 pivot, 2 reverse
   uint8_t escapeChannel_ = 0;
   float escapeStartCm_ = 0;

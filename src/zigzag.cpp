@@ -14,7 +14,7 @@ float pivotRoomCm(float turnDeg) {
   a *= kDegToRad;
   const float travel = 26.0f * std::sin(a) - 15.0f * (1.0f - std::cos(a));
   float need = (travel + kZzPivotMarginCm + 1.5f) / 0.7071f;
-  if (need < kZzSideStopCm) need = kZzSideStopCm;
+  if (need < kZzPivotMinCm) need = kZzPivotMinCm;
   if (need > kZzPivotNowCm) need = kZzPivotNowCm;
   return need;
 }
@@ -169,20 +169,33 @@ void ZigzagDrive::startClosingWatch() {
     const auto& s = ranges_.sample(i == 0 ? 0 : 2);
     closePrevCm_[i] = s.cm;
     closePrevUs_[i] = s.triggeredUs;
+    closeSuspect_[i] = false;
   }
 }
 
 bool ZigzagDrive::sideClosingFast() {
   bool closing = false;
+  const auto& fs = ranges_.sample(1);
+  const bool frontValid = fs.kind == RangeKind::Valid;
   for (uint8_t i = 0; i < 2; ++i) {
     const auto& s = ranges_.sample(i == 0 ? 0 : 2);
     if (s.triggeredUs == closePrevUs_[i]) continue;  // no new sample of this sonar yet
     const float drop = closePrevCm_[i] - s.cm;
-    if (s.cm <= kZzClosingMaxCm && drop >= kZzClosingMinDropCm &&
-        s.cm - 2.0f * drop <= kZzClosingPredictCm)
-      closing = true;
+    const bool suspect = closeSuspect_[i];
+    closeSuspect_[i] = false;
     closePrevCm_[i] = s.cm;
     closePrevUs_[i] = s.triggeredUs;
+    if (s.cm > kZzClosingMaxCm) continue;  // (also ends a suspect jump: it bounced back up)
+    // 2026-12-17 (1): the wall straight ahead seen by this diagonal; the front stop handles it.
+    // Only with a valid front reading (an invalid one is not "the wall ahead").
+    if (frontValid && s.cm >= kZzClosingEndWallRatio * fs.cm) continue;
+    // 2026-12-17 (2): the previous sample jumped down > kZzClosingJumpCm and this one is still
+    // close: a real object, stop now.
+    if (suspect) { closing = true; continue; }
+    if (drop >= kZzClosingMinDropCm && s.cm - 2.0f * drop <= kZzClosingPredictCm) {
+      if (drop > kZzClosingJumpCm) closeSuspect_[i] = true;  // one sample only: confirm first
+      else closing = true;
+    }
   }
   return closing;
 }
@@ -286,17 +299,20 @@ Decision ZigzagDrive::backOff(ZigStep next, uint32_t nowUs) {
   return settle(next, nowUs);
 }
 
-Decision ZigzagDrive::tryEscape(const char* why, float yaw, uint32_t nowUs) {
+bool ZigzagDrive::escapeBudgetLeft(float yaw) const {
   const float laneCm = laneForwardUs_ * 1e-6f * kZzForwardCmPerS;
   const float stepCm = kZzReverseUs * 1e-6f * kZzReverseCmPerS;
   const bool facingLane = std::fabs(angleDiffDeg(yaw, laneHeading_)) <= kZzEscapeMaxDevDeg;
-  if (!facingLane || escapedCm_ + stepCm > kZzEscapeMaxCm ||
-      escapedCm_ + stepCm > laneCm - kZzEscapeMarginCm)
-    return handOver(why, nowUs);
   // v1.4: the budget is only known-clear floor along the heading it was driven (a lane, or the
   // free forward run that ended the reactive mode); the robot may have turned up to 45 deg to
   // the lane grid since.
-  if (std::fabs(angleDiffDeg(yaw, escapeHeading_)) > kZzEscapeMaxDevDeg) return handOver(why, nowUs);
+  return facingLane && std::fabs(angleDiffDeg(yaw, escapeHeading_)) <= kZzEscapeMaxDevDeg &&
+         escapedCm_ + stepCm <= kZzEscapeMaxCm && escapedCm_ + stepCm <= laneCm - kZzEscapeMarginCm;
+}
+
+Decision ZigzagDrive::tryEscape(const char* why, float yaw, uint32_t nowUs) {
+  const float stepCm = kZzReverseUs * 1e-6f * kZzReverseCmPerS;
+  if (!escapeBudgetLeft(yaw)) return handOver(why, nowUs);
   if (!escaping_) ++escapes_;
   escaping_ = true;
   handOverWhy_ = "ESCAPE";
@@ -306,10 +322,15 @@ Decision ZigzagDrive::tryEscape(const char* why, float yaw, uint32_t nowUs) {
   return startMotion(Motion::Reverse, nowUs);
 }
 
-Decision ZigzagDrive::turnTrouble(const char* why, uint32_t nowUs) {
+Decision ZigzagDrive::turnTrouble(const char* why, float yaw, uint32_t nowUs) {
   ++turnTroubles_;
   handOverWhy_ = why;  // shown in the ZZ line even when no hand-over follows
   const bool sweepTurn = step_ == ZigStep::ShiftAssess;
+  // 2026-12-15: the pivot out of a dead end got too close and the escape budget allows more:
+  // stop, then EndAssess backs out further (one budgeted pulse per try, so this ends). A
+  // TURN_FAILED (no rotation: friction, see the 15/12 log) keeps the old handling.
+  if (escaping_ && sweepTurn && std::strcmp(why, "TURN_TOO_CLOSE") == 0 && escapeBudgetLeft(yaw))
+    return settle(ZigStep::EndAssess, nowUs);
   if (sweepTurn && !flippedThisEnd_) {
     // Could not turn toward this sweep side: try the other side (pivot the other way).
     if (!flipSweep()) return regionDone(nowUs);
@@ -337,7 +358,11 @@ Decision ZigzagDrive::handOver(const char* why, uint32_t nowUs, uint32_t minUs) 
   phase_ = ZigPhase::Fallback;
   fallbackUs_ = nowUs;
   fallbackForward_ = false;
-  fallback_.resume(nowUs);
+  // 2026-12-15: a dead end (no room to pivot, escape budget used up): the reactive mode starts
+  // with a straight reverse pulse instead of pivoting at the limit (log 12/12 16:00: ~35
+  // pivots and ~6 reverses in ~50 s). Its own reverse rate limit still applies afterwards.
+  if (std::strcmp(why, "NO_PIVOT_ROOM") == 0) fallback_.resumeReversing(nowUs);
+  else fallback_.resume(nowUs);
   return stop(StopReason::Settling);
 }
 
@@ -528,7 +553,11 @@ Decision ZigzagDrive::watchStall(Decision d, uint32_t nowUs) {
     return settle(ZigStep::LaneStart, nowUs);
   }
   if (phase_ == ZigPhase::Shift) return settle(ZigStep::AfterShift, nowUs);
-  return stop(StopReason::Settling);  // reactive mode: one tick stopped, it plans on by itself
+  // Reactive mode (2026-12-15): stop, settle, then one bounded reverse pulse before it plans
+  // on (it used to just plan on and drive forward into the same spot again).
+  if (phase_ == ZigPhase::Fallback || phase_ == ZigPhase::ReactiveOnly)
+    fallback_.resumeReversing(nowUs);
+  return stop(StopReason::Settling);
 }
 
 Decision ZigzagDrive::plan(bool irFault, uint32_t nowUs, ImuStatus imu, float yaw, float rate) {
@@ -569,12 +598,25 @@ Decision ZigzagDrive::plan(bool irFault, uint32_t nowUs, ImuStatus imu, float ya
   }
   if (phase_ == ZigPhase::Fallback) {
     const Decision d = fallback_.tick(false, nowUs);
+    const float fc = ranges_.sample(1).cm;
     if (d.motion == Motion::Forward) {
-      if (!fallbackForward_) { fallbackForward_ = true; forwardSinceUs_ = nowUs; }
+      if (!fallbackForward_) {
+        fallbackForward_ = true;
+        forwardSinceUs_ = nowUs;
+        fallbackBaseCm_ = fc;
+        fallbackMoved_ = false;
+      }
+      // 2026-12-15: "freed" needs real motion. Dead-end log 12/12 16:00: twice the reactive
+      // mode drove "forward" 1.5 s while the front read 36.9 / 37.5 cm the whole time (not
+      // moving), was taken as freed and a new lane started into the same pocket. Same rule as
+      // NO_MOTION: the front changes kZzStallProgressCm, or reads beyond kZzStallMaxFrontCm
+      // (too far to judge). A stuck run is caught by watchStall after kZzStallUs instead.
+      if (fc > kZzStallMaxFrontCm || std::fabs(fc - fallbackBaseCm_) >= kZzStallProgressCm)
+        fallbackMoved_ = true;
     } else {
       fallbackForward_ = false;
     }
-    const bool freed = fallbackForward_ && nowUs - fallbackUs_ >= fallbackMinUs_ &&
+    const bool freed = fallbackForward_ && fallbackMoved_ && nowUs - fallbackUs_ >= fallbackMinUs_ &&
                        nowUs - forwardSinceUs_ >= kZzFallbackForwardUs;
     // Only leave between motions (BootDrive bounded segments are never cut short).
     const bool timedOut = nowUs - fallbackUs_ >= kZzFallbackMaxUs && d.motion == Motion::Stop;
@@ -695,11 +737,11 @@ Decision ZigzagDrive::plan(bool irFault, uint32_t nowUs, ImuStatus imu, float ya
           // A half turn too close on its turning side: the retry goes the other way round.
           if (ch == turnSide && halfTurn_) avoidTurnDir_ = turn_.direction();
           turn_.abort();
-          return turnTrouble("TURN_TOO_CLOSE", nowUs);
+          return turnTrouble("TURN_TOO_CLOSE", yaw, nowUs);
         }
       }
       const Motion m = turn_.tick(yaw, rate, true, nowUs);
-      if (turn_.state() == TurnState::Failed) return turnTrouble("TURN_FAILED", nowUs);
+      if (turn_.state() == TurnState::Failed) return turnTrouble("TURN_FAILED", yaw, nowUs);
       if (!turn_.active()) return settle(step_, nowUs);
       if (m != Motion::Stop && turn_.direction() != turnPulseDir_) {
         // v1.4: a correction / retry pulse the OTHER way: that side was never checked.
@@ -783,10 +825,21 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
       // Backing out of a dead end: look at what is beside the robot now (standing still, the
       // end wall reads >= ~1.04 x the front); popSides only forgot the strip left behind.
       if (escaping_) rememberSides(l, c, r, true);
+      // 2026-12-15: an escape pivot was cut further than the budget allows backing at (more
+      // than kZzEscapeMaxDevDeg off the lane): turn back onto the lane first (the small pivot
+      // checks its own room), then the next EndAssess backs out along it.
+      if (escaping_ && std::fabs(angleDiffDeg(yaw, laneHeading_)) > kZzEscapeMaxDevDeg) {
+        motionUs_ = nowUs;
+        return startTurn(laneHeading_, ZigStep::EndAssess, yaw, 0, nowUs);
+      }
       // Room for the front corners on the side the robot turns to (see kZzPivotSideCm)?
       const bool toLeft = angleDiffDeg(sweepHeading_, yaw) > 0;
+      // 2026-12-15: while backing out with budget left, ask for kZzEscapePivotSideCm (back out
+      // further rather than pivot at the limit).
+      const bool strict = escaping_ && escapeBudgetLeft(yaw);
+      const float needCm = strict ? kZzEscapePivotSideCm : kZzPivotSideCm;
       // (Current diagonal readings are not used otherwise: at the lane end they see the end wall.)
-      const auto room = [&](bool left) { return sideMemory(left) >= kZzPivotSideCm; };
+      const auto room = [&](bool left) { return sideMemory(left) >= needCm; };
       // End of lane 1 with a wall right beside the far side of the sweep: the robot started at
       // the edge of the room, so the first blocked sweep direction means the room is swept.
       // (Not while backing out: the memory left behind is gone, not a wall. And not when the
@@ -804,7 +857,10 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
       if (!room(toLeft) || farWallHere) {
         ++pivotBlocked_;
         // A wall right beside us on the sweep side: the room ends there, sweep back.
-        if (!flippedThisEnd_ && room(!toLeft)) {
+        // (Strict escape check: only flip when the sweep side fails the normal rule too; a sweep
+        // side between kZzPivotSideCm and kZzEscapePivotSideCm backs out further instead.)
+        if (!flippedThisEnd_ && room(!toLeft) &&
+            (!strict || sideMemory(toLeft) < kZzPivotSideCm)) {
           if (!flipSweep()) return regionDone(nowUs);
         } else {
           // Neither side has room: back out along the lane before giving up.

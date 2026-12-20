@@ -29,6 +29,12 @@ void writeMotion(Motion motion) {
     case Motion::TurnRight: in1 = HIGH; in4 = HIGH; break;
     case Motion::Stop: break;
   }
+#if ROBOT_LEFT_MOTOR_REVERSED
+  // Left motor (IN1/IN2) wired reversed since the new motors of 18/12: swap its two inputs.
+  const int leftA = in1;
+  in1 = in2;
+  in2 = leftA;
+#endif
   // Remove the previous direction before enabling a new direction.
   for (uint8_t pin : kMotorPins) digitalWrite(pin, LOW);
   digitalWrite(4, in1);
