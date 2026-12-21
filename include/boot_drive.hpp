@@ -43,6 +43,62 @@ constexpr uint32_t kEscapeMinUs = 150000UL;
 constexpr float kEscapeWorsenCm = 3.0f;
 // Reserve one 5 ms watchdog interval before the segment limit.
 constexpr uint32_t kMotionDeadlineMarginUs = 5000u;
+// 2026-12-21 dead-end back-out (user approved). Floor log 21/12 18:19: robot set in a narrow
+// dead end (front 13 cm, both diagonals ~17 cm = ~10 cm beside the body, the passage ~50 cm
+// wide by estimate; the 40 x 30 cm body needs ~56..60 cm to pivot). In 127 s it never got out:
+// 2 reverse pulses then 1 per 5 s (mostly standing), 8..15 deg left/right escape pivots that
+// brought the front corners to 5..7 cm of the walls (2.6 cm at 18:13), and every time it had
+// backed to a front of ~45..50 cm (sides still ~17) it drove FORWARD into the dead end again.
+// Now: front < kFrontStartCm and no diagonal reaching the pivot room = back straight out, one
+// kReverseMaxUs pulse after another (settle + a fresh sweep between, no 5 s wait, no wiggle),
+// until a diagonal reads the pivot room on kDeadEndOpenSamples sweeps in a row (single far
+// echoes happen: at 18:13 one 37 cm reading led to a pivot cut at 9.5 cm), then pivot there.
+// Until a pivot has been completed the robot never drives forward (see deadEndEpisode_).
+// The robot has no rear sensor: these pulses are BLIND. At most kDeadEndMaxPulses (~9 cm each,
+// ruler 20/12 -> ~70 cm) back to back; used pulses come back one per kReverseRefillUs, never on
+// a hand-over, so blind backing stays bounded: once they are used up the robot stands and gets
+// one pulse per 5 s (the old blind-reverse rate), still never driving forward.
+constexpr uint8_t kDeadEndMaxPulses = 8;
+constexpr uint8_t kDeadEndOpenSamples = 2;
+// A back-out pulse stops when a diagonal gets kEscapeWorsenCm worse than at its start, or reads
+// this close while getting worse (the body is angled into a wall).
+constexpr float kDeadEndSideStopCm = 8.0f;
+// 2026-12-21 (B, user approved): with a heading from the MPU (setYaw, zigzag mode) a dead-end
+// episode ends only once the robot faces at least this far away from where it entered. Floor
+// log 21/12 21:25 (41.3 s, 47.0 s): a ~30 deg reactive pivot ended the episode and the robot
+// drove forward into the dead end again. Without a heading (ROBOT_ZIGZAG_MODE 0, no MPU) any
+// completed pivot ends it, as before.
+constexpr float kDeadEndExitDeg = 90.0f;
+// ...and once it has turned more than this from the entry heading, no straight back-out pulse
+// (backing at an angle swings the blind rear into a side wall): pivots only.
+constexpr float kDeadEndBackOutDevDeg = 15.0f;
+// 2026-12-21 (C, user approved): a reverse pulse that did not move the robot (rear against
+// something; floor log 21/12 21:24 41.8..48.8 s: front 17.2 -> 17.6 -> 17.7 -> 17.6 cm over
+// pulses, 21:25 48.9..51.1 s: 18.9 cm for 3 pulses, video: body stuck diagonally). Front up by
+// less than this and both diagonals changed by less than this after a full pulse (one 300 ms
+// pulse moves ~6..9 cm): no blind reverse until a pivot is completed, the robot drives forward,
+// or kRearRetryUs passed (then one pulse is tried again).
+constexpr float kRearStuckCm = 2.0f;
+constexpr uint32_t kRearRetryUs = 10000000UL;
+// Only a pulse that ran at least this long is judged (a side lock or a worsening diagonal can
+// cut a pulse after a few ms; that one says nothing about the rear).
+// 2026-12-21 evening (B, user approved): 200 -> 250 ms, readings under kRearMinCm are not used,
+// blocked only after kRearStuckPulses judged pulses in a row (log 22:24:21 58.5 s: a false
+// "blocked" after one short pulse, then 10 s standing; see kZzRearMinPulseUs).
+constexpr uint32_t kRearMinPulseUs = 250000UL;
+constexpr float kRearMinCm = 5.0f;
+constexpr uint8_t kRearStuckPulses = 2;
+// 2026-12-21 evening (C, user approved): where the robot used to stand still (side lock with no
+// escape pivot allowed and no reverse left: rear blocked, reverse budget used, or turned away
+// from the dead end), it now pivots one short step toward the side it stepped to last (or the
+// wider diagonal), if that diagonal reads >= kStepPivotSideCm and the front >= kStepPivotFrontCm.
+// Log 22:24:21: stood 59.8..70.0 s (rear "blocked") and 73..79.8 s (L 31, C 17, R 6.1: front
+// too close for the escape pivot, reverse budget used). The user's manual way out was short
+// turn presses (6..30 deg each). kStepPivotUs is an ESTIMATE (~10..25 deg incl. the coast at
+// 110..150 deg/s), not measured.
+constexpr uint32_t kStepPivotUs = 120000UL;
+constexpr float kStepPivotSideCm = 8.0f;
+constexpr float kStepPivotFrontCm = 5.0f;
 class BootDrive {
  public:
   explicit BootDrive(RangeBank& ranges, bool enableReverse = true)
@@ -63,6 +119,35 @@ class BootDrive {
     resume(nowUs);
     reverseFirst_ = enableReverse_;
   }
+  // 2026-12-21: hand-over NO_PIVOT_ROOM (dead end): back straight out first (kDeadEndMaxPulses).
+  void resumeDeadEnd(uint32_t nowUs) {
+    resume(nowUs);
+    if (!enableReverse_) return;
+    deadEndEpisode_ = true;
+    deadEnd_ = true;
+    deadEndOpen_[0] = deadEndOpen_[1] = 0;
+    deadEndEntryYaw_ = yaw_;
+    deadEndEntryValid_ = yawValid_;
+  }
+  // 2026-12-21 (B): heading from the zigzag every tick (valid = MPU ready). Never called in
+  // ROBOT_ZIGZAG_MODE 0: then the dead-end episode ends at any completed pivot, as before.
+  void setYaw(float yawDeg, bool valid) {
+    yaw_ = yawDeg;
+    yawValid_ = valid;
+  }
+  // 2026-12-21 (C): the zigzag's last reverse pulse did not move the robot.
+  void setRearBlocked(uint32_t nowUs) {
+    rearBlocked_ = true;
+    rearBlockedUs_ = nowUs;
+  }
+  bool rearBlocked() const { return rearBlocked_; }
+  uint16_t rearStuck() const { return rearStuck_; }
+  // In a dead-end episode (backing out, or waiting for a pulse, until a pivot is completed):
+  // the zigzag does not time out of the hand-over then (a new lane would only hand over again).
+  // 2026-12-21: except when no back-out pulse can come (rear blocked, or turned away from the
+  // entry heading): the zigzag's 20 s limit then applies again (no deadlock).
+  bool backingOut() const { return deadEndEpisode_ && !rearBlocked_ && !deadEndAngled(); }
+  uint16_t backOutPulses() const { return backOutPulses_; }
   bool motionBounded() const {
     return escaping_ || nudge_.active() || phase_ == DrivePhase::Reversing ||
            phase_ == DrivePhase::TurningLeft || phase_ == DrivePhase::TurningRight;
@@ -70,7 +155,7 @@ class BootDrive {
   uint32_t motionDeadlineUs() const {
     if (nudge_.active()) return nudge_.deadlineUs();
     if (escaping_)
-      return escapeUs_ + (escapeReverse_ ? kReverseMaxUs : kEscapePivotMaxUs) -
+      return escapeUs_ + (escapeReverse_ ? kReverseMaxUs : escapePivotUs_) -
              kMotionDeadlineMarginUs;
     return phase_ == DrivePhase::Reversing ? reverseUs_ + kReverseMaxUs - kMotionDeadlineMarginUs
                                           : turnUs_ + kTurnMaxUs - kMotionDeadlineMarginUs;
@@ -86,8 +171,17 @@ class BootDrive {
   Decision reverse(uint32_t nowUs);
   Decision waitForPath(uint32_t nowUs);
   Decision startEscape(float left, float front, float right, uint32_t nowUs);
+  // (C) one kStepPivotUs pivot instead of standing still; false = no side has the room.
+  bool stepPivot(float left, float front, float right, uint32_t nowUs, Decision& out);
   Decision escapeStep(uint32_t nowUs);
   void refillReverseBudget(uint32_t nowUs);
+  // Dead-end back-out (2026-12-21): start / go on backing out here?
+  bool deadEndWanted(float left, float front, float right, uint32_t nowUs);
+  // One step of the back-out; false = it ended (a side opened or no pulse left): plan normally.
+  bool deadEndStep(float left, float right, uint32_t nowUs, Decision& out);
+  void enterDeadEnd();       // episode starts (records the entry heading), see kDeadEndExitDeg
+  bool deadEndAngled() const;  // turned > kDeadEndBackOutDevDeg from the entry heading
+  void beginRearCheck();     // a reverse pulse starts: remember the readings (kRearStuckCm)
   RangeBank& ranges_;
   const bool enableReverse_;
   SonarNudge nudge_;  // v1.4: one silent sonar during recovery (sonar_nudge.hpp)
@@ -102,6 +196,29 @@ class BootDrive {
   bool escaping_ = false;
   bool escapeReverse_ = false;
   bool reverseFirst_ = false;  // see resumeReversing
+  // Dead-end back-out (kDeadEndMaxPulses). The episode lasts until a pivot is completed: no
+  // forward drive, no escape wiggle in between; deadEnd_ = the straight back-out is running.
+  bool deadEndEpisode_ = false;
+  bool deadEnd_ = false;
+  uint8_t deadEndUsed_ = 0;         // pulses used, one returns per kReverseRefillUs
+  uint32_t deadEndRefillUs_ = 0;
+  uint8_t deadEndOpen_[2] = {0, 0};      // sweeps in a row with the pivot room [0 L, 1 R]
+  uint32_t deadEndSeenUs_[2] = {0, 0};   // trigger time of the last sample counted
+  float deadEndStartCm_[2] = {0, 0};     // diagonals when the running pulse started
+  uint16_t backOutPulses_ = 0;
+  // 2026-12-21 (B) heading (from the zigzag) and the heading the dead-end episode started at.
+  float yaw_ = 0;
+  bool yawValid_ = false;
+  float deadEndEntryYaw_ = 0;
+  bool deadEndEntryValid_ = false;
+  // 2026-12-21 (C) did the last reverse pulse move the robot?
+  bool rearCheck_ = false, rearPulseEnded_ = false, rearBlocked_ = false;
+  float rearStartCm_[3] = {0, 0, 0};
+  uint32_t rearPulseStartUs_ = 0, rearPulseEndUs_ = 0, rearBlockedUs_ = 0;
+  uint16_t rearStuck_ = 0;
+  uint8_t rearNoMove_ = 0;                // (B) judged pulses in a row that did not move
+  uint32_t escapePivotUs_ = kEscapePivotMaxUs;
+  Motion stepDir_ = Motion::Stop;         // (C) direction of the last step pivot
   uint8_t lastEscape_ = 0;  // 0 none, 1 pivot, 2 reverse
   uint8_t escapeChannel_ = 0;
   float escapeStartCm_ = 0;

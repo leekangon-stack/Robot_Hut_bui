@@ -261,7 +261,89 @@ constexpr float kZzAimDeg = 4.0f;
 constexpr uint32_t kZzFallbackMinUs = 3000000UL;
 constexpr uint32_t kZzFallbackForwardUs = 1500000UL;
 // ...or at the latest after this long (the reactive mode can shuffle in a narrow passage).
+// 2026-12-21: never while the reactive mode is backing out of a dead end (BootDrive::backingOut).
 constexpr uint32_t kZzFallbackMaxUs = 20000000UL;
+// 2026-12-21: after a NO_PIVOT_ROOM hand-over, the lanes do not restart toward the dead end:
+// a grid heading closer than this to the heading at the hand-over is turned round (180 deg).
+constexpr float kZzDeadEndAvoidDeg = 45.0f;
+// 2026-12-21 (A, user approved): three-point U-turn in a dead end (ZigStep::UTurn).
+// Floor log + video 21/12 (corridor ~60 cm wide, cabinet / wall / bag at the end): driven by
+// hand the robot turned 180 deg twice (74.5..76.2 s, 418.2..420.9 s; lowest readings L 7.4,
+// C 6.8, R 7.3 cm), but every automatic pivot was cut by TURN_TOO_CLOSE at 12..46 deg (10 times,
+// diagonal 2.0..9.8 cm): one sonar sample (~0.2 s) is 25..30 deg of rotation at 110..150 deg/s,
+// so a continuous pivot cannot be stopped in time. Here the robot turns in steps of
+// kZzUTurnStepDeg toward ABSOLUTE targets (lane heading +-15, 30, ... 180), stops, settles and
+// takes a fresh sweep before each step. A step needs the turning-side diagonal >=
+// kZzUTurnSideCm and the front and the other diagonal >= kZzUTurnFrontCm (past ~70 deg the
+// front and the other diagonal look at the wall the turn approaches). Not enough: one short
+// BLIND reverse pulse (kZzUTurnReverseUs) at the reached angle, which moves the axle away from
+// the turning-side wall, then the same direction again (never a flip: the 4 flips in that log
+// were cut at 12..26 deg, diagonal 2.0..4.6 cm). Done once turned >= kZzUTurnDoneDeg with the
+// front >= kZzFrontStartCm: a new lane out of the dead end.
+// Started when: (1) at a lane end no side has the pivot room; (2) a sweep pivot at a lane end
+// with the front blocked got TURN_TOO_CLOSE (it continues the same way); (3) the shift is
+// blocked after a 90 deg turn and the other sweep side is blocked too (or already flipped).
+// All values come from a 2D MODEL (geometry script, not in the repo: chamfered 40 x 30 cm body,
+// diagonal sonars on the bumper chamfers, +-15 deg beams, +-5 deg overshoot, +-1 cm noise,
+// 3.5 cm per pulse; offsets +-6 cm, front gap 10..20 cm): corridor 60 cm 101/120 turned round,
+// 62 cm 116/120, 64+ cm all; 54 cm and less refused / gave up; no contact at any width (closest
+// 3.4 cm). NOT measured on the floor.
+constexpr float kZzUTurnStepDeg = 15.0f;
+// Step from >= 15 deg: the corner's sideways travel over 15 deg + 5 deg overshoot is <= ~4.4 cm
+// (model), the diagonal reads ~ the body gap from ~30 deg on: 8 cm leaves >= ~3 cm.
+constexpr float kZzUTurnSideCm = 8.0f;
+constexpr float kZzUTurnFrontCm = 5.0f;
+// The FIRST step (from the lane heading) needs the side memory >= pivotRoomCm(this) (15 deg
+// step + 5 deg overshoot = 17.7 cm) and the current diagonal >= kZzPivotMinCm.
+constexpr float kZzUTurnFirstDeg = 20.0f;
+constexpr float kZzUTurnDoneDeg = 160.0f;
+// One U-turn reverse pulse. 2026-12-21 evening (A, user approved): 150 -> 300 ms, the same as one
+// manual reverse press. Floor log 22:24:21 58.5 s: after the 150 ms pulse the right diagonal
+// only went 2.3 -> 3.9 cm (too little to tell whether it moved); the user got out by hand with
+// "turn until blocked, ONE 300 ms reverse, turn on the same way" (133..139 s, 162..169 s, at
+// most 2 pulses). 300 ms = ~6 cm by the sonars (median 6.1 cm, log 21/12; ruler 9 cm), the
+// sideways budget below counts kZzUTurnReverseCm per pulse.
+constexpr uint32_t kZzUTurnReverseUs = 300000UL;
+constexpr float kZzUTurnReverseCm = 6.0f;
+constexpr uint8_t kZzUTurnMaxReverses = 2;
+// Rear corners (no sensor) swing up to ~3.6 cm beyond the body side opposite the turn (model:
+// chamfered rear corner at 18.6 cm from the axle, half width 15) and each reverse pulse at angle
+// t moves the axle sin(t) x pulse toward that side. Sum of both <= side gap estimate
+// (0.7071 x diagonal - 1.5, as pivotRoomCm) - kZzUTurnRearMarginCm, else no more pulses.
+constexpr float kZzUTurnRearCm = 3.6f;
+constexpr float kZzUTurnRearMarginCm = 2.0f;
+// Past this the rear faces the dead end: no blind reverse any more.
+constexpr float kZzUTurnMaxReverseDeg = 90.0f;
+constexpr uint8_t kZzUTurnMaxSteps = 24;
+// At most this many U-turns in a row without a shift (a closed narrow box: hand over instead).
+constexpr uint8_t kZzUTurnMaxRepeat = 2;
+// 2026-12-21 (C, user approved): a reverse pulse that did not move the robot (rear against
+// something). Floor log 21/12: 21:24 41.8..48.8 s the front read 14.2 -> 17.2 -> 17.6 -> 17.7 ->
+// 17.6 over 4 pulses; 21:25 48.9..51.1 s 18.9 cm for 3 pulses (video: body stuck diagonally).
+// A pulse moves the front reading by ~its length and each diagonal by ~0.7 x that (6..9 cm for
+// 300 ms, ~3.5 cm for the U-turn pulse). Front up by less than this and both diagonals changed
+// by less than this: rear blocked, no more blind reverse until a lane / shift starts or
+// kZzRearRetryUs passed.
+constexpr float kZzRearStuckCm = 2.0f;
+constexpr uint32_t kZzRearRetryUs = 10000000UL;
+// 2026-12-21 evening (B, user approved): stricter "rear blocked". Floor log 22:24:21 58.5..70 s:
+// one 150 ms pulse, the right diagonal 2.3 -> 3.9 cm, declared blocked, the robot then stood
+// 10 s; at 70 s a 300 ms pulse moved it fine (R 4.3 -> 8.1). Now only pulses of at least
+// kZzRearMinPulseUs are judged, a sonar reading under kZzRearMinCm (at the start or the end of
+// the pulse: a few cm off a surface, the reading jumps) is not used, and the rear counts as
+// blocked only after kZzRearStuckPulses judged pulses in a row did not move.
+constexpr uint32_t kZzRearMinPulseUs = 250000UL;
+constexpr float kZzRearMinCm = 5.0f;
+constexpr uint8_t kZzRearStuckPulses = 2;
+// 2026-12-21 evening (D, user approved): in a tight spot the sweep pivot at a lane end turns in
+// kZzUTurnStepDeg steps (stop + settle + fresh sweep each), like the U-turn. Floor log 22:24:21
+// 58.46 s: one continuous right pivot (R 55 cm at the start) was stopped at -35 deg with the
+// diagonal at 6.7 cm and coasted to -49 deg, 2.3 cm from the cabinet. Tight = front under
+// kZzFrontStartCm or the turning-side diagonal under kZzEscapePivotSideCm. NOTE: lanes end with
+// the front at ~10..16 cm, so in practice every lane-end sweep pivot is stepped (slower, by
+// estimate ~+1..2 s per lane end). A step that has no room (kZzUTurnSideCm etc.) = TURN_TOO_CLOSE
+// -> the U-turn the same way (reverse 300 ms, go on turning), as before.
+constexpr uint8_t kZzSweepMaxSteps = 12;
 // v1.3 (2026-11-19): only a hand-over made to REACH ANOTHER REGION (REGION_DONE) counts as a
 // new region when the lanes restart. Before, every hand-over did (NO_PIVOT_ROOM, TURN_FAILED,
 // ...): floor log 19/11 21:03 (run 4) reached DONE after 64 s and 4 lanes, the region count
@@ -322,7 +404,7 @@ constexpr uint32_t kZzMaxRunUs = 900000000UL;
 enum class ZigPhase { Boot, Settle, Lane, Reverse, Turn, Shift, Recover, Fallback,
                       ReactiveOnly, FaultHeld, Done };
 // What the robot decides after the next settle / turn.
-enum class ZigStep { LaneStart, EndAssess, ShiftAssess, AfterShift };
+enum class ZigStep { LaneStart, EndAssess, ShiftAssess, AfterShift, UTurn };
 const char* zigPhaseName(ZigPhase phase);
 const char* zigStepName(ZigStep step);
 
@@ -377,6 +459,9 @@ class ZigzagDrive {
   uint16_t stalls() const { return stallsTotal_; }   // NO_MOTION events since boot
   uint16_t closingStops() const { return closingStops_; }  // lanes ended by SIDE_CLOSING
   uint16_t nudges() const { return nudge_.total(); }  // NUDGE pulses since boot (zigzag)
+  uint16_t uturns() const { return uturns_; }        // 2026-12-21: U-turns started (A)
+  uint16_t uturnsDone() const { return uturnsDone_; }  // ...and completed
+  uint16_t rearStuck() const { return rearStuck_; }  // reverse pulses that did not move (C)
   uint8_t sideBlockedBuckets(bool left) const;  // memory buckets below kZzPivotSideCm
   float escapedCm() const { return escapedCm_; }     // backed out at the current lane end
   const char* lastHandOver() const { return handOverWhy_; }
@@ -392,7 +477,23 @@ class ZigzagDrive {
   Decision settle(ZigStep next, uint32_t nowUs);
   Decision decideStep(float l, float c, float r, float yaw, uint32_t nowUs);
   Decision startTurn(float target, ZigStep next, float yaw, float rate, uint32_t nowUs);
+  // Start the TurnController toward target (no room checks: the caller made them).
+  Decision beginTurn(float target, ZigStep next, float yaw, float rate, uint32_t nowUs);
   Decision startMotion(Motion m, uint32_t nowUs);
+  // One bounded blind reverse pulse of `us`, then settle(next). Remembers the readings at its
+  // start for the "did it move" check (kZzRearStuckCm).
+  Decision startReverse(uint32_t us, ZigStep next, uint32_t nowUs);
+  // 2026-12-21 (A) three-point U-turn, see kZzUTurnStepDeg. tryUTurn: start one if possible
+  // (dir 0 = toward the side with more room; +1 left, -1 right), false = not possible here.
+  bool tryUTurn(int8_t dir, bool settleFirst, float l, float c, float r, float yaw,
+                uint32_t nowUs, Decision& out);
+  Decision decideUTurn(float l, float c, float r, float yaw, uint32_t nowUs);
+  Decision uturnGiveUp(const char* why, float yaw, uint32_t nowUs);
+  Decision uturnDone(float yaw, uint32_t nowUs);
+  // 2026-12-21 evening (D): one kZzUTurnStepDeg step of the sweep pivot (tight lane end).
+  Decision sweepStep(float l, float c, float r, float yaw, uint32_t nowUs);
+  float uturnProgress(float yaw) const;  // degrees turned from the lane heading, turn direction
+  float sideEstimateCm(bool left) const;  // side memory, or the lane-end reading if shorter
   Decision handOver(const char* why, uint32_t nowUs, uint32_t minUs = kZzFallbackMinUs);
   Decision finish(const char* why);  // swept: DONE
   Decision regionDone(uint32_t nowUs);  // explore to the next region, or DONE
@@ -474,5 +575,35 @@ class ZigzagDrive {
   uint16_t cliffs_ = 0;
   uint32_t runUs_ = 0, runTickUs_ = 0;  // run clock (see setMaxRunUs)
   bool runTicked_ = false;
+  // 2026-12-21: heading the robot faced when it handed over for NO_PIVOT_ROOM (a dead end).
+  // When the reactive mode ends, a lane on the grid heading within kZzDeadEndAvoidDeg of it is
+  // turned round (log 21/12 18:19: after each 20 s time-out the next lane drove back into the
+  // dead end). Cleared when a lane starts.
+  float yaw_ = 0;  // yaw of the latest plan() tick
+  bool deadEndKnown_ = false;
+  float deadEndHeading_ = 0;
+  // 2026-12-21 (A) U-turn state.
+  bool uturn_ = false;
+  bool uturnBack_ = false;     // gave up: turning back to the dead-end heading, then hand over
+  const char* uturnWhy_ = "";
+  int8_t uturnDir_ = 0;        // +1 left, -1 right
+  float uturnGrid_ = 0;        // heading INTO the dead end (the lane heading)
+  float uturnBudgetCm_ = 0;    // sideways room for reversing toward the far side
+  float uturnLatCm_ = 0;       // used so far
+  uint8_t uturnReverses_ = 0, uturnSteps_ = 0, uturnsSinceShift_ = 0;
+  bool uturnFlipped_ = false;  // (E) gave up one way, now trying the other
+  // (D) stepped sweep pivot at a tight lane end.
+  bool sweepStepping_ = false;
+  uint8_t sweepSteps_ = 0;
+  uint8_t rearNoMove_ = 0;     // (B) judged pulses in a row that did not move
+  uint16_t uturns_ = 0, uturnsDone_ = 0;
+  float laneEndCm_[3] = {200, 200, 200};  // L, C, R standing at the last lane end (EndAssess)
+  // Reverse pulses (C).
+  uint32_t reversePulseUs_ = kZzReverseUs;
+  float revStartCm_[3] = {0, 0, 0};
+  bool rearCheck_ = false;     // a pulse just ended normally: compare at the next decision
+  bool rearBlocked_ = false;
+  uint32_t rearBlockedUs_ = 0;
+  uint16_t rearStuck_ = 0;
 };
 }  // namespace robot

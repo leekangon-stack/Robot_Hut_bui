@@ -16,7 +16,12 @@ namespace robot {
 // turning 20..28 deg (coast / rate at cut = 0.17..0.23 s; correction pulses ~0.14..0.2 s). With
 // 0.045 s and an 8 deg cap every 90 deg turn overshot by ~20 deg and needed both corrections
 // (left-right-left, 2.1..2.4 s per turn, 5 of 8 turns still > 3 deg off). 0.19 x 150 = 28.5 deg.
-constexpr float kTurnCoastSec = 0.19f;      // ~23 deg coast at ~120 deg/s
+// 2026-12-21: 0.19 -> 0.16 s (user approved). Floor logs 21/12 (87 runs, 108 completed zigzag
+// turns): the main pulse was cut with ~20 deg left and coasted only ~13..19 deg (coast / lead
+// ~0.8, i.e. ~0.15 s x rate), so it stopped ~4 deg short and 68 of 108 turns needed one
+// correction pulse (1.5..1.7 s per turn; 105 of 108 ended within 3 deg). 0.16 aims at the
+// measured ~0.15 s plus a little, so a short stop stays more likely than an overshoot.
+constexpr float kTurnCoastSec = 0.16f;      // ~19 deg coast at ~120 deg/s
 constexpr float kTurnLeadMinDeg = 1.0f;
 constexpr float kTurnLeadMaxDeg = 30.0f;
 // Final error accepted without a correction pulse.

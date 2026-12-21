@@ -274,10 +274,25 @@ void loop() {
                static_cast<unsigned>(robot::kImuMaxCalAttempts));
     else if (imu.reinits() > 0)  // v1.4: I2C bus restarted after lost reads
       snprintf(imuText, sizeof imuText, " imuRe=%u", static_cast<unsigned>(imu.reinits()));
+    // 2026-12-21: dead-end back-out pulses so far (BootDrive, kDeadEndMaxPulses), when any;
+    // U-turns started/completed (A) and reverse pulses that did not move (C, zigzag + reactive).
+    char backText[64] = "";
+    {
+      int k = 0;
+      if (drive.backOutPulses() > 0)
+        k += snprintf(backText + k, sizeof backText - k, " backout=%u",
+                      static_cast<unsigned>(drive.backOutPulses()));
+      if (zig.uturns() > 0 && k >= 0 && k < static_cast<int>(sizeof backText))
+        k += snprintf(backText + k, sizeof backText - k, " uturn=%u/%u",
+                      static_cast<unsigned>(zig.uturnsDone()), static_cast<unsigned>(zig.uturns()));
+      const unsigned rear = static_cast<unsigned>(zig.rearStuck()) + drive.rearStuck();
+      if (rear > 0 && k >= 0 && k < static_cast<int>(sizeof backText))
+        snprintf(backText + k, sizeof backText - k, " rear=%u", rear);
+    }
     char line[224];
     const int n = snprintf(line, sizeof line,
                            "ZZ t=%lu phase=%s next=%s lane=%u heading=%.1f sweep=%.1f yaw=%.1f "
-                           "realign=%u flips=%u trouble=%u fallback=%u stall=%u%s%s%s\n",
+                           "realign=%u flips=%u trouble=%u fallback=%u stall=%u%s%s%s%s\n",
                            static_cast<unsigned long>(millis()), robot::zigPhaseName(zig.phase()),
                            robot::zigStepName(zig.step()), static_cast<unsigned>(zig.lanes()),
                            static_cast<double>(zig.laneHeadingDeg()),
@@ -285,7 +300,7 @@ void loop() {
                            static_cast<unsigned>(zig.realigns()), static_cast<unsigned>(zig.flips()),
                            static_cast<unsigned>(zig.turnTroubles()),
                            static_cast<unsigned>(zig.fallbacks()),
-                           static_cast<unsigned>(zig.stalls()),
+                           static_cast<unsigned>(zig.stalls()), backText,
                            zig.lastHandOver()[0] ? " why=" : "", zig.lastHandOver(), imuText);
     // Sent whole by the status logger (never blocks, never mixed into another line).
     if (n > 0 && logger.note(line)) {
