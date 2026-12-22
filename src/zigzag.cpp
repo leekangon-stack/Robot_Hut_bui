@@ -117,6 +117,7 @@ bool ZigzagDrive::sweepAfter(uint32_t us) const {
 void ZigzagDrive::forgetSides() {
   for (auto& b : side_) b[0] = b[1] = 200;
   sideForwardUs_ = 0;
+  sidesSeenUs_ = 0;
 }
 
 void ZigzagDrive::ageSides(bool forward, uint32_t nowUs) {
@@ -125,6 +126,7 @@ void ZigzagDrive::ageSides(bool forward, uint32_t nowUs) {
   if (!forward) return;  // standing / pivoting does not move the window
   if (dt > kZzMaxForwardStepUs) dt = kZzMaxForwardStepUs;
   laneForwardUs_ += dt;
+  sidesSeenUs_ += dt;
   sideForwardUs_ += dt;
   while (sideForwardUs_ >= kZzSideBucketUs) {  // newest bucket full: shift, drop the oldest
     sideForwardUs_ -= kZzSideBucketUs;
@@ -253,6 +255,12 @@ Decision ZigzagDrive::startTurn(float target, ZigStep next, float yaw, float rat
       left = !left;
     if (!(left ? leftOk : rightOk)) {
       ++pivotBlocked_;
+      // 2026-12-22 (user approved): the side memory of this lane had room, only the reading now
+      // is short (often the end wall itself: ~1.4 x a front of 12..15 cm): back out ONE pulse
+      // along the lane, then EndAssess pivots in one go. Still short after it: as below.
+      if (next == ZigStep::ShiftAssess && !escaping_ && !rearBlocked_ &&
+          sidesSeenUs_ >= kZzSidesUnknownUs && escapeBudgetLeft(yaw))
+        return tryEscape("NO_PIVOT_ROOM", yaw, nowUs);
       // 2026-12-21 (A): at a lane end with the front blocked (e.g. set down inside a dead end,
       // side memory still empty: log 21/12 18:19 front 13, diagonals ~17): turn round in steps.
       if (next == ZigStep::ShiftAssess && ranges_.sample(1).cm < kZzFrontStartCm) {
@@ -1213,8 +1221,9 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
       // 2026-12-22 review (D): cleared for the one-go pivot too. Left set by a failed step pivot it
       // gave a whole 90 deg pivot the steps' 3 cm abort limit instead of kZzPivotAbortCm.
       sweepStepping_ = false;
-      // 2026-12-21 evening (D): tight spot -> the sweep pivot in steps (kZzSweepMaxSteps).
-      if (c < kZzFrontStartCm || (toLeft ? l : r) < kZzEscapePivotSideCm)
+      // 2026-12-22 (user approved): in ONE go again. In steps only when the robot was set down in
+      // a dead end: front blocked before it drove kZzSidesUnknownUs in this lane.
+      if (sidesSeenUs_ < kZzSidesUnknownUs && c < kZzFrontStartCm)
         return sweepStep(l, c, r, yaw, nowUs);
       return startTurn(sweepHeading_, ZigStep::ShiftAssess, yaw, 0, nowUs);
     }

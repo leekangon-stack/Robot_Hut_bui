@@ -348,11 +348,20 @@ constexpr uint8_t kZzRearStuckPulses = 2;
 // kZzUTurnStepDeg steps (stop + settle + fresh sweep each), like the U-turn. Floor log 22:24:21
 // 58.46 s: one continuous right pivot (R 55 cm at the start) was stopped at -35 deg with the
 // diagonal at 6.7 cm and coasted to -49 deg, 2.3 cm from the cabinet. Tight = front under
-// kZzFrontStartCm or the turning-side diagonal under kZzEscapePivotSideCm. NOTE: lanes end with
-// the front at ~10..16 cm, so in practice every lane-end sweep pivot is stepped (slower, by
-// estimate ~+1..2 s per lane end). A step that has no room (kZzUTurnSideCm etc.) = TURN_TOO_CLOSE
-// -> the U-turn the same way (reverse 300 ms, go on turning), as before.
+// kZzFrontStartCm or the turning-side diagonal under kZzEscapePivotSideCm. A step that has no
+// room (kZzUTurnSideCm etc.) = TURN_TOO_CLOSE -> the U-turn the same way (reverse 300 ms, go on
+// turning), as before.
 constexpr uint8_t kZzSweepMaxSteps = 12;
+// 2026-12-22 (user approved): the sweep pivot is ONE continuous turn again. "Tight" above was true
+// at almost every lane end (the front stops at ~10..20 cm): floor logs 22/12 16:36 and 17:29, 12
+// stepped pivots, the finished ones 6.6..12.2 s against 1.5..2.3 s in one go - also with 61 cm
+// free on the turning side. Steps stay only where the sides are still unknown: the robot drove
+// less than this in the lane (side memory still empty) and the front is already under
+// kZzFrontStartCm = set down in a dead end. Replayed on the logs 20/12..22/12: 7 one-go pivots
+// started like that, 6 ended <= 10 cm from the turning side; in the ~60 cm passage (22/12 00h)
+// 10 of 13 pivots stay stepped, all 10 that came to 2.6..7.8 cm. The other 98 one-go pivots:
+// 16 ended <= 10 cm (lowest 4.2) - those stop at kZzPivotAbortCm and go on as a U-turn.
+constexpr uint32_t kZzSidesUnknownUs = 300000UL;
 // v1.3 (2026-11-19): only a hand-over made to REACH ANOTHER REGION (REGION_DONE) counts as a
 // new region when the lanes restart. Before, every hand-over did (NO_PIVOT_ROOM, TURN_FAILED,
 // ...): floor log 19/11 21:03 (run 4) reached DONE after 64 s and 4 lanes, the region count
@@ -516,7 +525,8 @@ class ZigzagDrive {
   Decision uturnGiveUp(const char* why, float yaw, uint32_t nowUs);
   Decision uturnHandOver(const char* why, uint32_t nowUs);  // hand-over + turn lock (22/12 B)
   Decision uturnDone(float yaw, uint32_t nowUs);
-  // 2026-12-21 evening (D): one kZzUTurnStepDeg step of the sweep pivot (tight lane end).
+  // 2026-12-21 evening (D): one kZzUTurnStepDeg step of the sweep pivot. Since 2026-12-22 only
+  // when set down in a dead end (kZzSidesUnknownUs).
   Decision sweepStep(float l, float c, float r, float yaw, uint32_t nowUs);
   float uturnProgress(float yaw) const;  // degrees turned from the lane heading, turn direction
   float sideEstimateCm(bool left) const;  // side memory, or the lane-end reading if shorter
@@ -570,6 +580,7 @@ class ZigzagDrive {
   float fallbackBaseCm_ = 0;
   float side_[kZzSideBuckets][2] = {};  // [bucket][0 left, 1 right]; side_[0] = newest
   uint32_t sideForwardUs_ = 0;          // forward time in the newest bucket
+  uint32_t sidesSeenUs_ = 0;            // forward time since forgetSides (kZzSidesUnknownUs)
   uint32_t laneTickUs_ = 0;
   bool laneForward_ = false;            // last LANE decision really drove forward
   bool startedAtEdge_ = false;
@@ -616,7 +627,7 @@ class ZigzagDrive {
   int8_t uturnDir_ = 0;        // +1 left, -1 right
   float uturnGrid_ = 0;        // heading INTO the dead end (the lane heading)
   uint8_t uturnReverses_ = 0, uturnSteps_ = 0, uturnsSinceShift_ = 0;
-  // (D) stepped sweep pivot at a tight lane end.
+  // (D) stepped sweep pivot (set down in a dead end).
   bool sweepStepping_ = false;
   uint8_t sweepSteps_ = 0;
   uint8_t rearNoMove_ = 0;     // (B) judged pulses in a row that did not move
