@@ -99,6 +99,16 @@ constexpr uint8_t kRearStuckPulses = 2;
 constexpr uint32_t kStepPivotUs = 120000UL;
 constexpr float kStepPivotSideCm = 8.0f;
 constexpr float kStepPivotFrontCm = 5.0f;
+// 2026-12-22 (C, user approved): turn lock in a dead end. Floor log 22/12 00:31:49 76..97 s:
+// in a ~63 cm passage the reactive mode swung between -43 and +40 deg ~10 times in 20 s (side
+// lock -> escape pivot toward the open side, then the normal pivot back the other way). The
+// user's way out by hand (log 2, 317.8..333 s): always the same way, a 300 ms reverse whenever
+// the turning-side diagonal got to ~7..9 cm (4 times), U-turn done in 15 s. In a dead-end
+// episode the first pivot's direction (or the zigzag's U-turn direction, setTurnLock) is kept
+// for every pivot until the episode ends (kDeadEndExitDeg); no room that way -> one reverse
+// pulse (rear check, at most kLockMaxReverses, only while turned <= kDeadEndExitDeg), else stand
+// and look again. Never the other way.
+constexpr uint8_t kLockMaxReverses = 4;
 class BootDrive {
  public:
   explicit BootDrive(RangeBank& ranges, bool enableReverse = true)
@@ -140,6 +150,17 @@ class BootDrive {
     rearBlocked_ = true;
     rearBlockedUs_ = nowUs;
   }
+  // 2026-12-22 (B, C): the zigzag gave up a U-turn turning `dir` from the dead-end heading
+  // `entryYaw`: a dead-end episode from that heading, every pivot keeps turning `dir`.
+  // Call after resume / resumeDeadEnd.
+  void setTurnLock(Motion dir, float entryYaw) {
+    lockDir_ = dir;
+    lockReverses_ = 0;
+    deadEndEpisode_ = true;
+    deadEndEntryYaw_ = entryYaw;
+    deadEndEntryValid_ = yawValid_;
+  }
+  bool turnLocked() const { return deadEndEpisode_ && lockDir_ != Motion::Stop; }
   bool rearBlocked() const { return rearBlocked_; }
   uint16_t rearStuck() const { return rearStuck_; }
   // In a dead-end episode (backing out, or waiting for a pulse, until a pivot is completed):
@@ -173,6 +194,14 @@ class BootDrive {
   Decision startEscape(float left, float front, float right, uint32_t nowUs);
   // (C) one kStepPivotUs pivot instead of standing still; false = no side has the room.
   bool stepPivot(float left, float front, float right, uint32_t nowUs, Decision& out);
+  // (22/12 C) under a turn lock: step the locked way, else one reverse pulse, else stand.
+  bool lockedStep(float left, float front, float right, uint32_t nowUs, Decision& out);
+  void lockFromTurn(Motion dir) {  // the first pivot of a dead-end episode sets the lock
+    if (deadEndEpisode_ && lockDir_ == Motion::Stop) {
+      lockDir_ = dir;
+      lockReverses_ = 0;
+    }
+  }
   Decision escapeStep(uint32_t nowUs);
   void refillReverseBudget(uint32_t nowUs);
   // Dead-end back-out (2026-12-21): start / go on backing out here?
@@ -219,6 +248,8 @@ class BootDrive {
   uint8_t rearNoMove_ = 0;                // (B) judged pulses in a row that did not move
   uint32_t escapePivotUs_ = kEscapePivotMaxUs;
   Motion stepDir_ = Motion::Stop;         // (C) direction of the last step pivot
+  Motion lockDir_ = Motion::Stop;         // (22/12 C) turn lock in a dead-end episode
+  uint8_t lockReverses_ = 0;              // reverse pulses used under the lock
   uint8_t lastEscape_ = 0;  // 0 none, 1 pivot, 2 reverse
   uint8_t escapeChannel_ = 0;
   float escapeStartCm_ = 0;

@@ -301,15 +301,24 @@ constexpr float kZzUTurnDoneDeg = 160.0f;
 // manual reverse press. Floor log 22:24:21 58.5 s: after the 150 ms pulse the right diagonal
 // only went 2.3 -> 3.9 cm (too little to tell whether it moved); the user got out by hand with
 // "turn until blocked, ONE 300 ms reverse, turn on the same way" (133..139 s, 162..169 s, at
-// most 2 pulses). 300 ms = ~6 cm by the sonars (median 6.1 cm, log 21/12; ruler 9 cm), the
-// sideways budget below counts kZzUTurnReverseCm per pulse.
+// most 2 pulses). 300 ms = ~6 cm by the sonars (median 6.1 cm, log 21/12; ruler 9 cm).
 constexpr uint32_t kZzUTurnReverseUs = 300000UL;
 constexpr float kZzUTurnReverseCm = 6.0f;
-constexpr uint8_t kZzUTurnMaxReverses = 2;
+// 2026-12-22 (A, user approved): 2 -> 4 pulses. Floor log 22/12 00:44 (log 2, 317.8..333 s,
+// with video): the user got out of the ~63 cm passage by hand from the same spot as the
+// automatic run 00:37:16 (L 18, C 13, R 33) with 4 reverse pulses at 0, 20, 33, 51 deg, always
+// turning right (turning-side diagonal down to 6.4 cm), U-turn done in 15 s; no wall contact
+// seen in the video.
+constexpr uint8_t kZzUTurnMaxReverses = 4;
 // Rear corners (no sensor) swing up to ~3.6 cm beyond the body side opposite the turn (model:
-// chamfered rear corner at 18.6 cm from the axle, half width 15) and each reverse pulse at angle
-// t moves the axle sin(t) x pulse toward that side. Sum of both <= side gap estimate
-// (0.7071 x diagonal - 1.5, as pivotRoomCm) - kZzUTurnRearMarginCm, else no more pulses.
+// chamfered rear corner at 18.6 cm from the axle, half width 15). Only checked when the U-turn
+// starts: side gap estimate (0.7071 x diagonal - 1.5, as pivotRoomCm) - this -
+// kZzUTurnRearMarginCm must be >= 0.
+// 2026-12-22 (A, user approved): the sideways budget for the reverse pulses (sin(angle) x
+// kZzUTurnReverseCm per pulse, summed with this swing) is gone. Run 00:37:16: estimate
+// 18.2 x 0.7071 - 1.5 - 3.6 - 2 = 5.8 cm, the pulses at 26 and 43 deg counted 6.7 cm -> the
+// U-turn gave up at 43 deg; by hand the same count reached ~10 cm without touching the wall.
+// A rear that does not move is still caught by the rear check (kZzRearStuckPulses).
 constexpr float kZzUTurnRearCm = 3.6f;
 constexpr float kZzUTurnRearMarginCm = 2.0f;
 // Past this the rear faces the dead end: no blind reverse any more.
@@ -489,6 +498,7 @@ class ZigzagDrive {
                 uint32_t nowUs, Decision& out);
   Decision decideUTurn(float l, float c, float r, float yaw, uint32_t nowUs);
   Decision uturnGiveUp(const char* why, float yaw, uint32_t nowUs);
+  Decision uturnHandOver(const char* why, uint32_t nowUs);  // hand-over + turn lock (22/12 B)
   Decision uturnDone(float yaw, uint32_t nowUs);
   // 2026-12-21 evening (D): one kZzUTurnStepDeg step of the sweep pivot (tight lane end).
   Decision sweepStep(float l, float c, float r, float yaw, uint32_t nowUs);
@@ -584,14 +594,10 @@ class ZigzagDrive {
   float deadEndHeading_ = 0;
   // 2026-12-21 (A) U-turn state.
   bool uturn_ = false;
-  bool uturnBack_ = false;     // gave up: turning back to the dead-end heading, then hand over
   const char* uturnWhy_ = "";
   int8_t uturnDir_ = 0;        // +1 left, -1 right
   float uturnGrid_ = 0;        // heading INTO the dead end (the lane heading)
-  float uturnBudgetCm_ = 0;    // sideways room for reversing toward the far side
-  float uturnLatCm_ = 0;       // used so far
   uint8_t uturnReverses_ = 0, uturnSteps_ = 0, uturnsSinceShift_ = 0;
-  bool uturnFlipped_ = false;  // (E) gave up one way, now trying the other
   // (D) stepped sweep pivot at a tight lane end.
   bool sweepStepping_ = false;
   uint8_t sweepSteps_ = 0;

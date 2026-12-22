@@ -423,7 +423,7 @@ Decision ZigzagDrive::handOver(const char* why, uint32_t nowUs, uint32_t minUs) 
   // a grid heading across the passage); otherwise the nearest grid heading (the lane).
   const float axis = uturn_ ? uturnGrid_
                             : norm(h0_ + 90.0f * std::round(angleDiffDeg(yaw_, h0_) / 90.0f));
-  uturn_ = uturnBack_ = false;
+  uturn_ = false;
   sweepStepping_ = false;
   if (deadEnd) {
     deadEndKnown_ = true;
@@ -459,7 +459,7 @@ bool ZigzagDrive::tryUTurn(int8_t dir, bool settleFirst, float l, float c, float
   const float estL = sideEstimateCm(true), estR = sideEstimateCm(false);
   if (dir == 0) dir = estL >= estR ? 1 : -1;
   const float estO = dir > 0 ? estR : estL;
-  // Rear corners: swing kZzUTurnRearCm beyond the far side; the rest is for reverse pulses.
+  // Rear corners: swing kZzUTurnRearCm beyond the far side (only checked here, 22/12 A).
   const float budget = estO * 0.7071f - 1.5f - kZzUTurnRearCm - kZzUTurnRearMarginCm;
   if (budget < 0.0f) return false;
   uturnGrid_ = laneHeading_;
@@ -471,12 +471,8 @@ bool ZigzagDrive::tryUTurn(int8_t dir, bool settleFirst, float l, float c, float
   if (p < kZzUTurnStepDeg * 0.5f && sideEstimateCm(dir > 0) < pivotRoomCm(kZzUTurnFirstDeg))
     return false;
   uturn_ = true;
-  uturnBack_ = false;
   uturnWhy_ = "";
-  uturnBudgetCm_ = budget;
-  uturnLatCm_ = 0;
   uturnReverses_ = uturnSteps_ = 0;
-  uturnFlipped_ = false;
   sweepStepping_ = false;
   ++uturns_;
   ++uturnsSinceShift_;
@@ -491,7 +487,6 @@ bool ZigzagDrive::tryUTurn(int8_t dir, bool settleFirst, float l, float c, float
 
 Decision ZigzagDrive::decideUTurn(float l, float c, float r, float yaw, uint32_t nowUs) {
   if (!uturn_) return settle(ZigStep::LaneStart, nowUs);
-  if (uturnBack_) return handOver(uturnWhy_, nowUs);  // turned back (or as far as it could)
   const float p = uturnProgress(yaw);
   const bool left = uturnDir_ > 0;
   const float turnSide = left ? l : r, otherSide = left ? r : l;
@@ -513,13 +508,11 @@ Decision ZigzagDrive::decideUTurn(float l, float c, float r, float yaw, uint32_t
                      0, nowUs);
   }
   // No room for the next step: one short blind reverse pulse at this angle (moves the axle away
-  // from the turning-side wall, toward the far side by sin(angle) x pulse: kZzUTurnRearCm).
-  const float lat = kZzUTurnReverseCm * std::fabs(std::sin(p * kDegToRad));
-  if (rearBlocked_ || uturnReverses_ >= kZzUTurnMaxReverses || p > kZzUTurnMaxReverseDeg ||
-      uturnLatCm_ + lat > uturnBudgetCm_)
+  // from the turning-side wall), then the next step the same way, as done by hand (22/12 A:
+  // up to kZzUTurnMaxReverses, no sideways budget any more).
+  if (rearBlocked_ || uturnReverses_ >= kZzUTurnMaxReverses || p > kZzUTurnMaxReverseDeg)
     return uturnGiveUp("UTURN_BLOCKED", yaw, nowUs);
   ++uturnReverses_;
-  uturnLatCm_ += lat;
   return startReverse(kZzUTurnReverseUs, ZigStep::UTurn, nowUs);
 }
 
@@ -551,51 +544,28 @@ Decision ZigzagDrive::sweepStep(float l, float c, float r, float yaw, uint32_t n
   return beginTurn(target, ZigStep::ShiftAssess, yaw, 0, nowUs);
 }
 
-Decision ZigzagDrive::uturnGiveUp(const char* why, float yaw, uint32_t nowUs) {
+Decision ZigzagDrive::uturnGiveUp(const char* why, float, uint32_t nowUs) {
+  // 2026-12-22 (B, user approved): no U-turn the other way (UTURN_FLIP, 21/12 E) and no turn
+  // back to the dead-end heading any more. Floor log 22/12 00:29..00:37: 6 flips at 42..73 deg,
+  // none got out; each swung the front corners back across the dead end (left corner down to
+  // 3.9 cm at 00:37:16) and the reactive mode then wiggled between -43 and +40 deg (00:31:49,
+  // 76..97 s). The user gets out by turning on the SAME way. Hand over as it stands; the
+  // reactive mode keeps turning that way (BootDrive::setTurnLock).
+  return uturnHandOver(why, nowUs);
+}
+
+Decision ZigzagDrive::uturnHandOver(const char* why, uint32_t nowUs) {
   uturnWhy_ = why;
-  handOverWhy_ = why;
-  const float off = std::fabs(angleDiffDeg(yaw, uturnGrid_));
-  // 2026-12-21 evening (E, user approved): before handing over, one reverse pulse and the U-turn
-  // the OTHER way (once). Floor log 22:24:21 59.8..100 s: after the U-turn gave up, the reactive
-  // mode stood 10 s and then wiggled left/right ~8 times for 30 s without getting anywhere; the
-  // U-turn that finally worked (100.6..111 s) was the same stepping. Only while turned at most
-  // kZzUTurnMaxReverseDeg (uturnProgress is only valid within +-90 deg the other way) and if the
-  // far side (the old turning side) leaves a sideways budget for the rear corners.
-  if (!uturnFlipped_ && !uturnBack_ && off <= kZzUTurnMaxReverseDeg) {
-    const float estO = sideEstimateCm(uturnDir_ > 0);  // the old turning side becomes the far one
-    const float budget = estO * 0.7071f - 1.5f - kZzUTurnRearCm - kZzUTurnRearMarginCm;
-    if (budget >= 0.0f) {
-      uturnFlipped_ = true;
-      uturnDir_ = static_cast<int8_t>(-uturnDir_);
-      uturnBudgetCm_ = budget;
-      uturnLatCm_ = 0;
-      uturnReverses_ = 0;
-      uturnSteps_ = 0;
-      handOverWhy_ = "UTURN_FLIP";
-      const float p = uturnProgress(yaw);
-      const float lat = kZzUTurnReverseCm * std::fabs(std::sin(p * kDegToRad));
-      if (!rearBlocked_ && uturnLatCm_ + lat <= uturnBudgetCm_) {
-        ++uturnReverses_;
-        uturnLatCm_ += lat;
-        return startReverse(kZzUTurnReverseUs, ZigStep::UTurn, nowUs);
-      }
-      return settle(ZigStep::UTurn, nowUs);  // rear blocked (C): step the other way at once
-    }
-  }
-  // Turned part way (at most a quarter turn): turn back the way the corners came (normal pivot
-  // room checks, the turning-side abort at kZzPivotAbortCm), so the reactive mode can back
-  // straight out of the dead end. Further round: hand over as it is.
-  if (!uturnBack_ && off > kZzAimDeg + kTurnToleranceDeg && off <= kZzUTurnMaxReverseDeg) {
-    uturnBack_ = true;
-    motionUs_ = nowUs;
-    return startTurn(uturnGrid_, ZigStep::UTurn, yaw, 0, nowUs);  // refused -> hand-over
-  }
-  return handOver(why, nowUs);
+  const Motion dir = uturnDir_ > 0 ? Motion::TurnLeft : Motion::TurnRight;
+  const float grid = uturnGrid_;  // handOver clears the U-turn state
+  const Decision d = handOver(why, nowUs);
+  fallback_.setTurnLock(dir, grid);
+  return d;
 }
 
 Decision ZigzagDrive::uturnDone(float, uint32_t nowUs) {
   ++uturnsDone_;
-  uturn_ = uturnBack_ = false;
+  uturn_ = false;
   handOverWhy_ = "UTURN_DONE";
   deadEndKnown_ = true;  // a hand-over before the next lane starts still avoids the dead end
   deadEndHeading_ = uturnGrid_;
@@ -647,7 +617,7 @@ void ZigzagDrive::onCliff(uint32_t nowUs, uint32_t backedUs) {
   stallBackOff_ = false;
   brakeReverse_ = false;
   realignPending_ = false;
-  uturn_ = uturnBack_ = false;  // (a U-turn never drives forward; only for safety)
+  uturn_ = false;  // (a U-turn never drives forward; only for safety)
   rearCheck_ = false;
   const bool shift = phase_ == ZigPhase::Shift ||
                      ((phase_ == ZigPhase::Settle || phase_ == ZigPhase::Recover) &&
@@ -724,7 +694,7 @@ bool ZigzagDrive::restart(uint32_t nowUs, float yaw, ImuStatus imu) {
   reverses_ = blockedStarts_ = 0;
   laneForwardUs_ = 0;  // the floor behind is unknown after driving by hand
   deadEndKnown_ = false;
-  uturn_ = uturnBack_ = false;
+  uturn_ = false;
   uturnsSinceShift_ = 0;
   rearBlocked_ = rearCheck_ = false;
   rearNoMove_ = 0;
@@ -1016,7 +986,7 @@ Decision ZigzagDrive::plan(bool irFault, uint32_t nowUs, ImuStatus imu, float ya
       // 2026-12-21 (A): a U-turn step was checked before it started (kZzUTurnSideCm): only the
       // nearly-touching limit applies during it; the turn back after giving up is a normal pivot.
       const bool uturnTurn = step_ == ZigStep::UTurn && uturn_;
-      const bool uturnStep = uturnTurn && !uturnBack_;
+      const bool uturnStep = uturnTurn;
       // (D) a sweep step was checked before it started the same way.
       const bool sweepStepTurn = step_ == ZigStep::ShiftAssess && sweepStepping_;
       for (uint8_t ch = 0; ch < 3; ++ch) {
@@ -1029,7 +999,6 @@ Decision ZigzagDrive::plan(bool irFault, uint32_t nowUs, ImuStatus imu, float ya
           }
           if (uturnTurn) {
             turn_.abort();
-            if (uturnBack_) return handOver(uturnWhy_, nowUs);
             return settle(ZigStep::UTurn, nowUs);  // stop; the next check reverses or gives up
           }
           // A half turn too close on its turning side: the retry goes the other way round.
@@ -1040,7 +1009,7 @@ Decision ZigzagDrive::plan(bool irFault, uint32_t nowUs, ImuStatus imu, float ya
       }
       const Motion m = turn_.tick(yaw, rate, true, nowUs);
       if (turn_.state() == TurnState::Failed) {
-        if (uturnTurn) return handOver(uturnBack_ ? uturnWhy_ : "TURN_FAILED", nowUs);
+        if (uturnTurn) return uturnHandOver("TURN_FAILED", nowUs);
         return turnTrouble("TURN_FAILED", yaw, nowUs);
       }
       if (!turn_.active()) return settle(step_, nowUs);

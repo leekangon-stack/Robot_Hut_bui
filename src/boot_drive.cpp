@@ -33,6 +33,8 @@ void BootDrive::resume(uint32_t nowUs) {
   rearBlocked_ = false;
   rearNoMove_ = 0;
   stepDir_ = Motion::Stop;
+  lockDir_ = Motion::Stop;  // (22/12 C) setTurnLock sets it again
+  lockReverses_ = 0;
   sideBlocked_ = false;
   sensorRetryPending_ = false;
   lastEscape_ = 0;
@@ -176,6 +178,8 @@ Decision BootDrive::reverse(uint32_t nowUs) {
   // (C) rear blocked; (B) in a dead end and turned away from it: never back at an angle.
   if (reverseSegments_ >= kMaxReverseSegments || rearBlocked_ || deadEndAngled()) {
     Decision d;  // (C) a short step pivot instead of standing still
+    if (lockedStep(ranges_.sample(0).cm, ranges_.sample(1).cm, ranges_.sample(2).cm, nowUs, d))
+      return d;  // (22/12 C) under a turn lock: the locked way only
     if (stepPivot(ranges_.sample(0).cm, ranges_.sample(1).cm, ranges_.sample(2).cm, nowUs, d))
       return d;
     return waitForPath(nowUs);
@@ -197,6 +201,12 @@ Decision BootDrive::reverse(uint32_t nowUs) {
 // (the reverse budget returns with time), it never waits forever.
 Decision BootDrive::startEscape(float left, float front, float right, uint32_t nowUs) {
   refillReverseBudget(nowUs);
+  {
+    // 2026-12-22 (C): under a turn lock never the escape pivot the other way (log 22/12
+    // 00:31:49 76..97 s: -43 <-> +40 deg ~10 times); step on, reverse, or stand.
+    Decision d;
+    if (lockedStep(left, front, right, nowUs, d)) return d;
+  }
   const bool leftBlocked = left <= kSideReleaseCm;
   const bool rightBlocked = right <= kSideReleaseCm;
   Motion pivot = Motion::Stop;
@@ -218,6 +228,7 @@ Decision BootDrive::startEscape(float left, float front, float right, uint32_t n
                           reverseSegments_ < kMaxReverseSegments;
   const bool alternate = lastEscape_ == kEscapePivot && canReverse;
   const bool usePivot = pivot != Motion::Stop && !alternate;
+  if (usePivot) lockFromTurn(pivot);
   if (!usePivot && !canReverse) {
     Decision d;
     if (stepPivot(left, front, right, nowUs, d)) return d;  // (C) no standing still
@@ -250,10 +261,17 @@ Decision BootDrive::startEscape(float left, float front, float right, uint32_t n
 bool BootDrive::stepPivot(float left, float front, float right, uint32_t nowUs, Decision& out) {
   if (front < kStepPivotFrontCm) return false;
   const bool lOk = left >= kStepPivotSideCm, rOk = right >= kStepPivotSideCm;
-  if (!lOk && !rOk) return false;
   Motion dir = stepDir_;  // the same way as the last step while it has room ("cung chieu")
-  if (!((dir == Motion::TurnLeft && lOk) || (dir == Motion::TurnRight && rOk)))
-    dir = lOk && (!rOk || left >= right) ? Motion::TurnLeft : Motion::TurnRight;
+  if (turnLocked()) {
+    // 2026-12-22 (C): only the locked way.
+    if (!(lockDir_ == Motion::TurnLeft ? lOk : rOk)) return false;
+    dir = lockDir_;
+  } else {
+    if (!lOk && !rOk) return false;
+    if (!((dir == Motion::TurnLeft && lOk) || (dir == Motion::TurnRight && rOk)))
+      dir = lOk && (!rOk || left >= right) ? Motion::TurnLeft : Motion::TurnRight;
+  }
+  lockFromTurn(dir);
   stepDir_ = dir;
   const bool toLeft = dir == Motion::TurnLeft;
   escapeChannel_ = toLeft ? 0 : 2;  // the side the front corner swings toward
@@ -273,6 +291,40 @@ bool BootDrive::stepPivot(float left, float front, float right, uint32_t nowUs, 
   return true;
 }
 
+bool BootDrive::lockedStep(float left, float front, float right, uint32_t nowUs, Decision& out) {
+  if (!turnLocked()) return false;
+  if (stepPivot(left, front, right, nowUs, out)) return true;  // the locked way, if it has room
+  // No room that way (or ahead): one blind reverse pulse at this angle, as done by hand
+  // (kLockMaxReverses, rear check; not once turned past kDeadEndExitDeg: the rear then faces
+  // the dead end). Bounded like any escape reverse (kReverseStopUs, motionDeadlineUs).
+  const bool pastQuarter = yawValid_ && deadEndEntryValid_ &&
+                           std::fabs(angleDiffDeg(yaw_, deadEndEntryYaw_)) > kDeadEndExitDeg;
+  if (enableReverse_ && !rearBlocked_ && !pastQuarter && lockReverses_ < kLockMaxReverses) {
+    ++lockReverses_;
+    if (backOutPulses_ < 0xFFFF) ++backOutPulses_;
+    reverseFirst_ = false;
+    const bool leftWorse = left <= right;
+    escapeChannel_ = leftWorse ? 0 : 2;
+    escapeStartCm_ = leftWorse ? left : right;
+    escapeOtherStartCm_ = leftWorse ? right : left;
+    escapeUs_ = nowUs;
+    escaping_ = true;
+    escapePivotUs_ = kEscapePivotMaxUs;
+    escapeReverse_ = true;
+    escapeMotion_ = Motion::Reverse;
+    lastEscape_ = kEscapeReverse;
+    turnRequired_ = true;
+    beginRearCheck();
+    settledForEscape_ = false;
+    needPostStopSamples_ = false;
+    ranges_.acknowledgeAssessment(nowUs);
+    phase_ = DrivePhase::SideBlocked;
+    out = ranges_.decide(Motion::Reverse, nowUs);
+    return true;
+  }
+  out = waitForPath(nowUs);  // stand and look again (never the other way)
+  return true;
+}
 Decision BootDrive::escapeStep(uint32_t nowUs) {
   const auto newer = [this](const RangeSample& s) {
     return static_cast<int32_t>(s.triggeredUs - escapeUs_) >= 0;
@@ -486,6 +538,7 @@ Decision BootDrive::tick(bool irFault, uint32_t nowUs) {
       } else {
         deadEndEpisode_ = false;
         deadEnd_ = false;
+        lockDir_ = Motion::Stop;  // (22/12 C)
       }
       return settle(nowUs);
     }
@@ -554,8 +607,10 @@ Decision BootDrive::tick(bool irFault, uint32_t nowUs) {
     // 2026-12-21 (B, C): no back-out pulse can come (rear blocked, or turned away from the entry
     // heading): a short escape pivot toward a side with kEscapePivotSideCm if there is one.
     if (deadEndEpisode_ && left < kPivotSideCm && right < kPivotSideCm) {
+      Decision d;
+      if (lockedStep(left, front, right, nowUs, d)) return d;  // (22/12 C) the locked way only
       if (rearBlocked_ || deadEndAngled()) return startEscape(left, front, right, nowUs);
-      Decision d;  // (C) back-out pulses used up: a short step pivot instead of standing still
+      // (C) back-out pulses used up: a short step pivot instead of standing still
       if (stepPivot(left, front, right, nowUs, d)) return d;
       return waitForPath(nowUs);
     }
@@ -572,10 +627,16 @@ Decision BootDrive::tick(bool irFault, uint32_t nowUs) {
       return reverse(nowUs);
     }
     if (left >= kPivotSideCm || right >= kPivotSideCm) {
+      // 2026-12-22 (C): under a turn lock only the locked side counts; no pivot room there ->
+      // a short step that way, a reverse pulse, or stand.
+      if (turnLocked() && (lockDir_ == Motion::TurnLeft ? left : right) < kPivotSideCm) {
+        Decision d;
+        if (lockedStep(left, front, right, nowUs, d)) return d;
+      }
       if (turnSegments_ >= kMaxTurnSegments || sensorAbortedTurns_ >= kMaxTurnSegments) {
         return waitForPath(nowUs);
       }
-      Motion turn = turnDirection_;
+      Motion turn = turnLocked() ? lockDir_ : turnDirection_;
       if (!((turn == Motion::TurnLeft && left >= kPivotSideCm) ||
             (turn == Motion::TurnRight && right >= kPivotSideCm))) {
         turn = left >= kPivotSideCm && (right < kPivotSideCm || right - left <= 5)
@@ -586,11 +647,13 @@ Decision BootDrive::tick(bool irFault, uint32_t nowUs) {
       ++turnSegments_;
       ++turnsSinceBackup_;
       // After two unsuccessful pivots, try the other eligible direction.
-      if (turnsSinceBackup_ > 2 && left >= kPivotSideCm && right >= kPivotSideCm) {
+      if (!turnLocked() && turnsSinceBackup_ > 2 && left >= kPivotSideCm &&
+          right >= kPivotSideCm) {
         turn = turn == Motion::TurnLeft ? Motion::TurnRight : Motion::TurnLeft;
         turnDirection_ = turn;
         turnsSinceBackup_ = 1;
       }
+      lockFromTurn(turn);
       ranges_.acknowledgeAssessment(nowUs);
       turnUs_ = nowUs;
       turnFrontSampleUs_ = ranges_.sample(1).triggeredUs;
