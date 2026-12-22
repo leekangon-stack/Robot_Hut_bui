@@ -6,7 +6,7 @@ Cập nhật 29/11/2026 (bản v1.4 + xử lý mép rơi). Robot tự đi phủ 
 
 - ESP32-S3 DevKit (PlatformIO, Arduino framework).
 - Khung chữ nhật 40 × 30 cm, thanh cản trước rộng ~34 cm, 2 bánh vi sai cách nhau 21 cm, trục bánh cách mép trước ~26 cm.
-- L298N (giữ jumper ENA/ENB, không PWM: động cơ chạy hết điện áp), pin LiPo 3S 2200 mAh + mạch hạ áp cho ESP32/cảm biến.
+- L298N (giữ jumper ENA/ENB: động cơ chạy hết điện áp, chỉ ngắt một bánh vài ms để giữ thẳng), pin LiPo 3S 2200 mAh + mạch hạ áp cho ESP32/cảm biến.
 - 3 siêu âm HC-SR04 trên thanh cản: giữa nhìn thẳng, hai bên chéo 45°.
 - 1 cảm biến IR sàn LM393 ở giữa mép trước.
 - MPU6050 (con quay) để giữ hướng làn và quay đúng góc.
@@ -25,7 +25,7 @@ Không dùng GPIO19/20 (USB D−/D+).
 | Giai đoạn | Hành vi |
 |---|---|
 | Bật nguồn | Đứng yên ~5 giây để hiệu chuẩn MPU6050 (hỏng thì thử lại, tối đa 3 lần). Dòng log đầu tiên `BOOT RESET=...` cho biết lý do khởi động. Nếu là `BROWNOUT` (sụt nguồn) thì robot **đứng yên** tới khi tắt/bật nguồn (`ROBOT_BROWNOUT_HOLD`). |
-| Chạy làn | Chạy thẳng, dừng khi phía trước còn 22 cm. Lệch hướng 8° thì dừng và quay lại đúng hướng làn. Vật áp sát nhanh ở góc trước (`SIDE_CLOSING`) thì dừng làn sớm. |
+| Chạy làn | Chạy thẳng, dừng khi phía trước còn 22 cm. Tự giữ thẳng bằng MPU6050: lệch thì ngắt bánh nhanh hơn vài ms (22/12, log `HOLD ...`). Vẫn lệch tới 8° thì dừng và quay lại đúng hướng làn. Vật áp sát nhanh ở góc trước (`SIDE_CLOSING`) thì dừng làn sớm. |
 | Chuyển làn | Quay 90°, tiến ngang một đoạn (`kZzShiftUs`), quay tiếp về làn ngược chiều. Không quay về phía tường bên đã thấy trong ~60 cm vừa đi. Cú quay nhỏ cần ít chỗ hơn cú quay lớn (13–21 cm theo siêu âm chéo). |
 | Chỗ hẹp, ngõ cụt | Phanh rồi lùi thẳng theo đường vừa đi (tối đa 40 cm, không lệch quá 15°) tới khi đủ chỗ quay; hết cách thì giao cho né phản xạ. |
 | Siêu âm mất tiếng vọng (`NUDGE`) | Đứng phục hồi ≥ 3 giây mà đúng 1 siêu âm im lặng: quay nhích 150 ms (tối đa 4 nhịp) để nó thấy lại. |

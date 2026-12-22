@@ -42,6 +42,18 @@ void writeMotion(Motion motion) {
   digitalWrite(6, in3);
   digitalWrite(7, in4);
 }
+
+// Forward only: one wheel off (its forward input LOW, the other one is LOW already) or both on.
+void writeForwardCut(WheelCut cut) {
+#if ROBOT_LEFT_MOTOR_REVERSED
+  constexpr uint8_t leftForward = 5;
+#else
+  constexpr uint8_t leftForward = 4;
+#endif
+  constexpr uint8_t rightForward = 6;
+  digitalWrite(leftForward, cut == WheelCut::Left ? LOW : HIGH);
+  digitalWrite(rightForward, cut == WheelCut::Right ? LOW : HIGH);
+}
 }  // namespace
 
 void SafetyRuntime::begin() {
@@ -69,9 +81,30 @@ void SafetyRuntime::begin() {
 }
 void SafetyRuntime::apply(Decision result) {
   if (result.motion != applied_) {
-    writeMotion(result.motion);
+    writeMotion(result.motion);  // both wheels as the motion says: ends a cut too
     applied_ = result.motion;
+    if (cut_ != WheelCut::None) cutUs_ = micros();
+    cut_ = WheelCut::None;
   }
+}
+// Called with mux_ held, only while applied_ is Forward.
+void SafetyRuntime::setCut(WheelCut cut) {
+  if (cut == cut_) return;
+  writeForwardCut(cut);
+  cut_ = cut;
+  cutUs_ = micros();
+}
+void SafetyRuntime::trim(WheelCut wanted) {
+  portENTER_CRITICAL(&mux_);
+  if (applied_ == Motion::Forward) {
+    const uint32_t since = micros() - cutUs_;
+    if (cut_ == WheelCut::None) {
+      if (wanted != WheelCut::None && since >= kTrimMinDriveUs) setCut(wanted);
+    } else if (wanted != cut_ || since >= kTrimMaxCutUs) {
+      setCut(WheelCut::None);  // never straight from one wheel to the other
+    }
+  }
+  portEXIT_CRITICAL(&mux_);
 }
 // Called with mux_ held by either the control loop or the timer task.
 Decision SafetyRuntime::guardLocked() {
@@ -93,6 +126,7 @@ Decision SafetyRuntime::guardLocked() {
   if (deadlineExpired_ && result.reason == StopReason::None)
     result = {Motion::Stop, StopReason::Settling};
   apply(result);
+  if (cut_ != WheelCut::None && micros() - cutUs_ >= kTrimMaxCutUs) setCut(WheelCut::None);
   return result;
 }
 void SafetyRuntime::serviceWatchdog() {

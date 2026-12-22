@@ -463,6 +463,13 @@ class ZigzagDrive {
   DrivePhase drivePhase() const;
   Motion turnDirection() const;
   uint8_t turnSegments() const;
+  // 2026-12-22 straight driving (straight_hold.hpp): the heading to keep while driving forward
+  // now (lane or shift). False = no own heading (reactive mode): keep the one it has.
+  bool holdHeading(float& deg) const {
+    if (phase_ != ZigPhase::Lane && phase_ != ZigPhase::Shift) return false;
+    deg = phase_ == ZigPhase::Lane ? laneHeading_ : sweepHeading_;
+    return true;
+  }
   // Diagnostics
   float laneHeadingDeg() const { return laneHeading_; }
   float sweepHeadingDeg() const { return sweepHeading_; }

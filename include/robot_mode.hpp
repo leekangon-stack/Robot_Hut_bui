@@ -73,6 +73,14 @@
 #define ROBOT_IR_ENABLED 1
 #endif
 
+// ROBOT_STRAIGHT_HOLD (2026-12-22)
+//   1 = while driving forward the MPU keeps the robot on its heading by cutting the faster wheel
+//       for a few ms at a time (straight_hold.hpp). Needs a calibrated MPU, else nothing is cut.
+//   0 = both wheels always at full voltage, as before (stop and turn back at 8 deg only).
+#ifndef ROBOT_STRAIGHT_HOLD
+#define ROBOT_STRAIGHT_HOLD 1
+#endif
+
 // ROBOT_LEFT_MOTOR_REVERSED (2026-12-18)
 //   1 = the motor on L298N IN1/IN2 (GPIO4/5 = the LEFT wheel: turn left 0110 drives it
 //       backward) is wired the other way round. The firmware swaps GPIO4 and GPIO5, so every

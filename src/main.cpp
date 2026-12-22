@@ -5,6 +5,7 @@
 #include "boot_drive.hpp"
 #include "imu_runtime.hpp"
 #include "robot_mode.hpp"
+#include "straight_hold.hpp"
 #include "zigzag.hpp"
 #include "wifi_log.hpp"
 #include <cstdio>
@@ -138,9 +139,36 @@ void publishStatus(const robot::Decision& decision, bool planner, const char* ph
 }
 #endif
 
+#if ROBOT_STRAIGHT_HOLD
+// 2026-12-22 straight driving (straight_hold.hpp): after every decision, cut the faster wheel for
+// a few ms if the robot leaves its heading. One log line per straight run of 0.8 s or more:
+//   HOLD t=<ms> run=<ms> cutL=<ms> cutR=<ms> err=<deg> learned=<%>
+// err: heading error at the end (+ = left of the heading, - = right, like YAW); learned: steady
+// share cut from the left wheel (- = from the right one).
+robot::StraightHold hold;
+bool holdDriving = false;
+
+void holdStraight(robot::Motion applied, bool hasTarget, float targetDeg) {
+  const bool forward = applied == robot::Motion::Forward;
+  safety.trim(hold.tick(forward, imu.ready(), imu.yawDeg(), imu.tracker().rateDps(), hasTarget,
+                        targetDeg, micros()));
+  if (holdDriving && !forward && imu.ready() && hold.runUs() >= 800000UL) {
+    char line[112];
+    snprintf(line, sizeof line, "HOLD t=%lu run=%lu cutL=%lu cutR=%lu err=%.1f learned=%.1f%%\n",
+             static_cast<unsigned long>(millis()), static_cast<unsigned long>(hold.runUs() / 1000u),
+             static_cast<unsigned long>(hold.cutLeftUs() / 1000u),
+             static_cast<unsigned long>(hold.cutRightUs() / 1000u),
+             static_cast<double>(hold.errDeg()), static_cast<double>(hold.learned() * 100.0f));
+    logger.note(line);
+  }
+  holdDriving = forward;
+}
+#endif
+
 // Real output level of motor pins GPIO4..7 (bit0 = GPIO4), for diagnostics only.
 // With ROBOT_LEFT_MOTOR_REVERSED the GPIO4/GPIO5 levels are swapped back, so PINS= keeps
-// the documented meaning (1010 forward, 0101 reverse, 0110 left, 1001 right).
+// the documented meaning (1010 forward, 0101 reverse, 0110 left, 1001 right). 2026-12-22: now
+// and then 0010 / 1000 with MOTOR=FORWARD = left / right wheel cut for a moment (holdStraight).
 uint8_t motorPins() {
   uint8_t mask = 0;
   for (uint8_t i = 0; i < 4; ++i)
@@ -305,6 +333,13 @@ void loop() {
 #endif
   }
   const auto decision = safety.tick(request.motion, request.reason, issuedUs, bounded, deadlineUs);
+#if ROBOT_STRAIGHT_HOLD
+  {
+    float target = 0;
+    const bool hasTarget = planner && zig.holdHeading(target);
+    holdStraight(decision.motion, hasTarget, target);
+  }
+#endif
 #if ROBOT_WIFI_LOG
   remote.applied(decision.motion, micros());
   publishStatus(decision, planner, robot::zigPhaseName(zig.phase()), zig.lastHandOver(),
@@ -412,6 +447,9 @@ void loop() {
 #endif
   }
   const auto decision = safety.tick(request.motion, request.reason, issuedUs, bounded, deadlineUs);
+#if ROBOT_STRAIGHT_HOLD
+  holdStraight(decision.motion, false, 0);
+#endif
 #if ROBOT_WIFI_LOG
   remote.applied(decision.motion, micros());
   publishStatus(decision, planner,
