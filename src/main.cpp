@@ -40,8 +40,10 @@ bool cliffStep(const robot::Decision& ir, OnCliff onCliff) {
     logger.note(line);
   }
   if (!loggedIrHeld && ir.reason == robot::StopReason::NoFloorOrIrSignalLost) {
-    snprintf(line, sizeof line, "IR_HELD why=%s: stopped until reset\n",
-             robot::irFaultWhyName(safety.irFaultWhy()));
+    // 2026-12-22 (B): all but STILL_NO_FLOOR can be released from the phone (remoteStep).
+    const robot::IrFaultWhy why = safety.irFaultWhy();
+    snprintf(line, sizeof line, "IR_HELD why=%s: stopped until %s\n", robot::irFaultWhyName(why),
+             why == robot::IrFaultWhy::StillNoFloor ? "reset" : "Run / Pause on the phone or reset");
     loggedIrHeld = logger.note(line);
   }
   return ir.reason == robot::StopReason::CliffRecovery;
@@ -62,9 +64,41 @@ void remoteNote(const char* what) {
   logger.note(line);
 }
 
+// 2026-12-22 (B): Run / Pause on the phone releases a held IR stop once the floor has been seen
+// for kIrUnlockUs. Not after a BROWNOUT reset. True = released, the planner must be cleared too.
+bool unlockIr(robot::Decision& ir) {
+  if (ir.reason != robot::StopReason::NoFloorOrIrSignalLost || brownoutHold) return false;
+  if (!remote.unlockPressed(inbox) || !safety.releaseIr()) return false;
+  ir = safety.observeIr();
+  loggedIrHeld = false;
+  remote.restartOnResume();
+  remoteNote("UNLOCK");
+  return true;
+}
+
+// Phone buttons -> planner action, with the log lines for mode changes and refused runs.
+robot::RemoteAction remoteStep(const robot::Decision& ir, uint32_t nowUs) {
+  const bool held = ir.reason == robot::StopReason::NoFloorOrIrSignalLost;
+  const bool noFloor = ir.reason == robot::StopReason::FloorWait;
+  const bool calibrating = imu.status() == robot::ImuStatus::Calibrating;
+  const auto act = remote.update(inbox, nowUs, !held && !noFloor,
+                                 !held && !noFloor && !calibrating);
+  if (remote.modeChanged()) remoteNote(remote.avoid() ? "MODE avoid" : "MODE zigzag");
+  if (remote.runRefused()) remoteNote(held ? "RUN refused (IR held)" : "RUN refused (no floor)");
+  return act;
+}
+
 // Motion while the planner is paused (phone: PAUSED or ESTOP).
 robot::Decision manualRequest(uint32_t nowUs, bool floorFault) {
   using robot::Motion;
+  // 2026-12-22: nobody retried the sonars while paused, so one sonar silent for 2 s locked the
+  // manual drive until Run / Resume (logs 12/12..21/12: 31 starts, in 19 of them a press was
+  // refused with all three sonars reading). Now a new recovery window opens at once; it still
+  // takes 3 good samples in a row of every sonar before decide() lets a motion through.
+  if (ranges.health() == robot::RangeHealth::FaultHeld) ranges.retryRecovery(nowUs);
+  // 2026-12-22 (C): moving while the gyro calibrates spoils the calibration.
+  if (imu.status() == robot::ImuStatus::Calibrating)
+    return {Motion::Stop, robot::StopReason::BootWait};
   if (remote.mode() != robot::RemoteMode::Paused || brownoutHold || floorFault)
     return {Motion::Stop, robot::StopReason::RemoteStop};
   const Motion want = remote.manual(inbox, nowUs);
@@ -96,6 +130,10 @@ void publishStatus(const robot::Decision& decision, bool planner, const char* ph
   s.cliffs = safety.cliffs();
   s.driving = !planner && decision.motion != robot::Motion::Stop ? 1 : 0;
   s.zigzag = zz ? 1 : 0;
+  s.newMode = remote.newMode() ? 1 : 0;
+  s.cal = imu.status() == robot::ImuStatus::Calibrating ? 1 : 0;
+  s.irWait = decision.reason == robot::StopReason::FloorWait ? 1 : 0;
+  s.irOk = s.held == 1 && !brownoutHold && safety.irReleasable() ? 1 : 0;
   robot::wifiRemotePublish(s);
 }
 #endif
@@ -189,9 +227,19 @@ void setup() {
 
 void loop() {
   // Observe IR without repeatedly pulsing running motors off/on.
-  const auto ir = safety.observeIr();
+  auto ir = safety.observeIr();
   sonar.poll();
   imu.poll(micros());
+#if ROBOT_WIFI_LOG
+  robot::wifiRemoteRead(inbox);
+  if (unlockIr(ir)) {
+#if ROBOT_ZIGZAG_MODE
+    zig.clearFault(micros());
+#else
+    drive.clearFloorHold(micros());
+#endif
+  }
+#endif
   const uint32_t issuedUs = micros();
   const bool controlFault = ir.reason == robot::StopReason::ControlTimeout;
   const bool floorFault = ir.reason == robot::StopReason::NoFloorOrIrSignalLost;
@@ -199,7 +247,6 @@ void loop() {
   const float yaw = imu.yawDeg();
   const float rate = imu.tracker().rateDps();
 #if ROBOT_WIFI_LOG
-  robot::wifiRemoteRead(inbox);
   if (inbox.time != seenTime) {
     seenTime = inbox.time;
     zig.setMaxRunUs(static_cast<uint32_t>(inbox.minutes) * 60000000UL);
@@ -207,12 +254,22 @@ void loop() {
     snprintf(what, sizeof what, "TIME min=%u", static_cast<unsigned>(inbox.minutes));
     remoteNote(what);
   }
-  switch (remote.update(inbox, issuedUs)) {
+  switch (remoteStep(ir, issuedUs)) {
     case robot::RemoteAction::Pause: zig.pause(issuedUs); remoteNote("PAUSE"); break;
     case robot::RemoteAction::EStop: zig.pause(issuedUs); remoteNote("ESTOP"); break;
     case robot::RemoteAction::Resume: zig.resume(issuedUs); remoteNote("RESUME"); break;
     case robot::RemoteAction::Restart:
-      remoteNote(zig.restart(issuedUs, yaw, imu.status()) ? "RUN" : "RUN refused (held)");
+      // 2026-12-22 (C): a failed / lost MPU gets a new calibration instead of needing a reset.
+      // Motors off first: the bus restart may take a few ms. Zigzag waits in BOOT meanwhile.
+      if (!remote.avoid() && (imu.status() == robot::ImuStatus::CalibrationFailed ||
+                              imu.status() == robot::ImuStatus::Lost)) {
+        safety.tick(robot::Motion::Stop, robot::StopReason::BootWait);
+        remoteNote(imu.recalibrate(micros()) ? "IMU recalibrate" : "IMU no answer");
+      }
+      zig.setReactiveOnly(remote.avoid());
+      remoteNote(!zig.restart(issuedUs, yaw, imu.status()) ? "RUN refused (held)"
+                 : remote.avoid()                          ? "RUN avoid"
+                                                           : "RUN zigzag");
       break;
     default: break;
   }
@@ -220,6 +277,8 @@ void loop() {
 #else
   const bool planner = true;
 #endif
+  // 2026-12-22 (A): nobody drives now -> picking the robot up is not an IR fault.
+  safety.setParked(!planner || zig.phase() == robot::ZigPhase::Done);
   const bool backingOff = cliffStep(ir, [&](uint32_t now, uint32_t backedUs) {
 #if ROBOT_WIFI_LOG
     if (!planner) { remote.noteCliff(); return; }  // driven by hand: no forward until a pivot
@@ -311,8 +370,7 @@ void loop() {
   }
 #else
 #if ROBOT_WIFI_LOG
-  robot::wifiRemoteRead(inbox);
-  switch (remote.update(inbox, issuedUs)) {
+  switch (remoteStep(ir, issuedUs)) {
     case robot::RemoteAction::Pause: remoteNote("PAUSE"); break;
     case robot::RemoteAction::EStop: remoteNote("ESTOP"); break;
     case robot::RemoteAction::Resume:
@@ -323,6 +381,7 @@ void loop() {
 #else
   const bool planner = true;
 #endif
+  safety.setParked(!planner);
   const bool backingOff = cliffStep(ir, [&](uint32_t now, uint32_t) {
 #if ROBOT_WIFI_LOG
     if (!planner) { remote.noteCliff(); return; }

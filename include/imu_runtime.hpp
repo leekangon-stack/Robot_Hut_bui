@@ -31,6 +31,11 @@ class ImuRuntime {
  public:
   void begin(uint32_t nowUs);
   void poll(uint32_t nowUs);
+  // 2026-12-22 (C, user approved): "Chạy" on the phone after CalibrationFailed / Lost: restart the
+  // bus and calibrate again (settle + calibrate, up to kImuMaxCalAttempts) instead of a reset.
+  // Floor logs 12/12..21/12: 12 of 14 CAL_FAIL starts were driven by hand while calibrating.
+  // Only with the motors stopped (the bus restart may take a few ms). False = nothing started.
+  bool recalibrate(uint32_t nowUs);
   bool ready() const { return status_ == ImuStatus::Ready; }
   ImuStatus status() const { return status_; }
   float yawDeg() const { return tracker_.yawDeg(); }
@@ -43,7 +48,7 @@ class ImuRuntime {
   uint8_t whoAmI() const { return whoAmI_; }
   // 1..kImuMaxCalAttempts: the calibration attempt running (or the last one).
   uint8_t calibrationAttempt() const { return calAttempt_; }
-  uint8_t reinits() const { return reinits_; }  // v1.4 I2C restarts used
+  uint8_t reinits() const { return reinitsTotal_; }  // v1.4 I2C restarts since boot (log)
   const YawTracker& tracker() const { return tracker_; }
  private:
   YawTracker tracker_;
@@ -53,7 +58,8 @@ class ImuRuntime {
   uint8_t failures_ = 0;
   uint8_t whoAmI_ = 0;
   uint8_t calAttempt_ = 0;
-  uint8_t reinits_ = 0;
+  uint8_t reinits_ = 0;       // used of kImuMaxReinits (a recalibration starts a new count)
+  uint8_t reinitsTotal_ = 0;
   bool configure();  // wake + gyro setup registers
   bool restartBus();
 };

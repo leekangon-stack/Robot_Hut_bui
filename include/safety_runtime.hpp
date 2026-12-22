@@ -18,6 +18,11 @@ class SafetyRuntime {
   bool cliffRecovering();
   bool takeCliff();
   IrFaultWhy irFaultWhy();
+  // 2026-12-22 (safety_interlock.hpp A, B): parked = no planner drives (paused / e-stop / DONE);
+  // releaseIr() ends a held IR stop when the floor is seen again (false = still held).
+  void setParked(bool parked);
+  bool irReleasable();
+  bool releaseIr();
   uint16_t cliffs();
   uint32_t lastCliffBackOffUs();
 

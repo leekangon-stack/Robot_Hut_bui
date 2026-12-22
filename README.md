@@ -31,9 +31,9 @@ Không dùng GPIO19/20 (USB D−/D+).
 | Siêu âm mất tiếng vọng (`NUDGE`) | Đứng phục hồi ≥ 3 giây mà đúng 1 siêu âm im lặng: quay nhích 150 ms (tối đa 4 nhịp) để nó thấy lại. |
 | Hết một vùng | Đi lang thang sang vùng khác; sau 3 vùng thì `DONE`. |
 | Kẹt (`NO_MOTION`) | Lệnh tiến mà siêu âm giữa (đang đọc ≤ 60 cm) không đổi 8 cm trong 2 giây: dừng, lùi một nhịp 200 ms, thử lại làn. Kẹt 3 lần liền thì `DONE`. |
-| Hết giờ (`TIME_LIMIT`) | Sau `ROBOT_MAX_RUN_MIN` phút (mặc định 15) kể từ lúc bật nguồn thì `DONE`. |
+| Hết giờ (`TIME_LIMIT`) | Sau `ROBOT_MAX_RUN_MIN` phút (mặc định 10; chọn trên điện thoại 3 / 5 / 10) kể từ lúc bật nguồn hoặc bấm Chạy thì `DONE`. |
 | `DONE` | Động cơ dừng hẳn tới khi RESET. Dòng `ZZ ... phase=DONE why=...` cho biết lý do: `REGION_DONE`, `EDGE_DONE`, `NO_MOTION`, `TIME_LIMIT`, `BROWNOUT`. |
-| IR không thấy sàn (29/11) | Đang **chạy thẳng tới**: dừng → phanh 150 ms → lùi thẳng tới khi IR thấy sàn + thêm ~10 cm (tối đa 25 cm, không quá đoạn vừa chạy thẳng) → coi như tường phía trước, quay đi (log `CLIFF n=...`). Lùi xong vẫn báo, hoặc đang quay/lùi/đứng yên, hoặc 3 mép liền mà giữa không chạy thẳng được ~70 cm → dừng giữ lỗi tới khi RESET (log `IR_HELD why=...`). |
+| IR không thấy sàn (29/11) | Đang **chạy thẳng tới**: dừng → phanh 150 ms → lùi thẳng tới khi IR thấy sàn + thêm ~10 cm (tối đa 25 cm, không quá đoạn vừa chạy thẳng) → coi như tường phía trước, quay đi (log `CLIFF n=...`). Lùi xong vẫn báo, hoặc đang quay/lùi/đứng yên, hoặc 3 mép liền mà giữa không chạy thẳng được ~70 cm → dừng giữ lỗi (log `IR_HELD why=...`): thấy sàn lại 2 giây thì bấm Chạy / Tạm dừng để mở khoá, riêng "lùi xong vẫn báo" phải RESET (22/12). |
 | MPU6050 hỏng | Đọc lỗi liên tục thì tự khởi động lại bus I2C (tối đa 3 lần); hỏng hẳn thì chỉ né phản xạ (không zigzag). |
 | Điều khiển qua điện thoại (29/11) | Xem mục "Điều khiển qua điện thoại" bên dưới. Không có điện thoại thì robot vẫn tự chạy như trên. |
 
@@ -43,7 +43,7 @@ Giới hạn cần biết:
 - Chỉ có **1 IR ở giữa mép trước**: khi robot chạy dọc theo một mép rơi (mép nằm giữa IR và bánh xe, trong 10,5 cm) thì bánh có thể lọt trước khi IR thấy. Dùng trên sàn phẳng; nếu có bậc/cầu thang thật cần thêm 2 IR gần hai bánh.
 - Không có cảm biến phía sau: lùi luôn là chuyển động mù có giới hạn thời gian và quãng đường.
 - Robot không đo được điện áp pin, không có bản đồ, không quay về chỗ sạc.
-- Ngưỡng `NO_MOTION`, giới hạn 15 phút, `NUDGE` 150 ms, phần xử lý mép rơi và điều khiển qua điện thoại chưa thử trên sàn.
+- Ngưỡng `NO_MOTION`, giới hạn thời gian chạy, `NUDGE` 150 ms, phần xử lý mép rơi và điều khiển qua điện thoại chưa thử trên sàn.
 
 ## Điều khiển qua điện thoại (29/11, chưa thử trên robot thật)
 
@@ -52,7 +52,7 @@ Bật robot, nối điện thoại vào WiFi `Robot Hutbui` (mật khẩu `robot
 | Phần | Chức năng |
 |---|---|
 | Luôn hiện | Nút **DỪNG KHẨN** và dòng trạng thái (đang chạy / tạm dừng / dừng khẩn / xong / dừng hẳn cần reset). |
-| Tab Chạy | **Chạy** = zigzag mới từ chỗ đang đứng (kể cả sau `DONE`, trừ sau `BROWNOUT` và khi dừng hẳn). **Tạm dừng** / **Tiếp tục** = đi tiếp làn đang dở; nếu đã lái tay thì bắt đầu zigzag mới. Chọn thời gian chạy 5 / 10 / 15 phút, lưu trong bộ nhớ ESP32; thời gian tạm dừng và lái tay không tính. |
+| Tab Chạy | **Chạy** = zigzag mới từ chỗ đang đứng (kể cả sau `DONE`, trừ sau `BROWNOUT` và khi dừng hẳn). **Tạm dừng** / **Tiếp tục** = đi tiếp làn đang dở; nếu đã lái tay thì bắt đầu zigzag mới. Chọn chế độ **Zigzag** / **Né vật cản** (22/12): đang chạy mà đổi thì robot tạm dừng, bấm Chạy mới đi; bật nguồn luôn là Zigzag. Chọn thời gian chạy 3 / 5 / 10 phút, lưu trong bộ nhớ ESP32; thời gian tạm dừng và lái tay không tính. |
 | Tab Lái tay | Giữ nút để chạy, thả là dừng. Tiến và quay vẫn bị siêu âm chặn (trước ≤ 22 cm, bên ≤ 13 cm, góc quay ≤ 10 cm). Lùi: mỗi lần bấm 1 nhịp 200 ms (~7 cm). Đổi hướng thì robot dừng 150 ms trước. Đang chạy zigzag mà bấm nút lái thì robot tự tạm dừng. Mất kết nối 0,3 giây thì dừng. Gặp mép khi lái tay: robot tự lùi, nút tiến bị khoá tới khi quay. |
 | Tab Log | Tự đọc log, hiện lỗi bằng tiếng Việt kèm cách xử lý (IR dừng hẳn, sụt nguồn, lỗi chương trình, CONTROL_TIMEOUT, siêu âm mất tín hiệu/hỏng, MPU lỗi, kẹt bánh, quay kẹt) và đoạn log quanh lỗi. Có Tải về, Chép lỗi, log đầy đủ (lọc, đánh dấu, xoá). |
 
@@ -63,7 +63,7 @@ Chỉ một điện thoại được điều khiển (máy mở trang trước; 
 | Tên | Mặc định | Ý nghĩa |
 |---|---|---|
 | `ROBOT_ZIGZAG_MODE` | 1 | 1 = zigzag, 0 = chỉ né phản xạ |
-| `ROBOT_MAX_RUN_MIN` | 15 | Số phút chạy tối đa khi chưa chọn trên điện thoại (0 = không giới hạn, tối đa 70) |
+| `ROBOT_MAX_RUN_MIN` | 10 | Số phút chạy tối đa khi chưa chọn trên điện thoại (0 = không giới hạn, tối đa 70) |
 | `ROBOT_IR_ENABLED` | 1 | 1 = dùng IR sàn (dừng / lùi khỏi mép). 0 = bỏ qua IR (khi cảm biến hỏng): **không chống rơi**, chỉ chạy sàn phẳng; log `IR_DISABLED` |
 | `ROBOT_BROWNOUT_HOLD` | 1 | 1 = khởi động sau `BROWNOUT` thì đứng yên tới khi tắt/bật nguồn; 0 = chạy như thường |
 | `ROBOT_WIFI_LOG` | 1 | 1 = phát WiFi `Robot Hutbui` (mật khẩu `robotcv05`), trang điều khiển + log ở http://192.168.4.1; 0 = tắt WiFi (không điều khiển điện thoại) |
@@ -137,7 +137,7 @@ Cập nhật 04/11/2026. Firmware vận hành tự động: **bật nguồn → 
 | Hết 8 đoạn quay chưa thấy đường | Chờ 1 giây, cấp lại lượt quay và thử tiếp |
 | Hết ngân sách lùi | Chờ rồi lùi lại 1 đoạn mỗi 5 giây; không lùi liên tục |
 | Sonar lỗi | Dừng, phục hồi 2 giây; nếu thất bại thì chờ 1 giây rồi tự mở lại cửa sổ xác nhận mới |
-| IR báo mất sàn hoặc CONTROL_TIMEOUT | CONTROL_TIMEOUT: dừng giữ lỗi. IR: khi đang tiến thì lùi khỏi mép rồi quay (29/11, xem bảng zigzag); các trường hợp khác dừng giữ lỗi tới khi RESET |
+| IR báo mất sàn hoặc CONTROL_TIMEOUT | CONTROL_TIMEOUT: dừng giữ lỗi. IR: khi đang tiến thì lùi khỏi mép rồi quay (29/11, xem bảng zigzag); các trường hợp khác dừng giữ lỗi; đặt robot xuống sàn 2 giây rồi bấm Chạy (hoặc Tạm dừng) để mở khoá, riêng `STILL_NO_FLOOR` phải RESET (22/12). Nhấc robot khi đang tạm dừng / dừng khẩn / xong thì không khoá, chỉ chờ thấy sàn lại |
 
 Tối đa 2 đoạn lùi (tính cả đoạn bị ngắt và đoạn thoát khóa) và 8 đoạn quay thông thường trong một lần tránh; quay bị sonar ngắt có ngân sách riêng 8. Hai giây tiến liên tục xóa ngân sách; ngoài ra ngân sách lùi trả lại 1 đoạn mỗi 5 giây và ngân sách quay được cấp lại sau mỗi chu kỳ chờ 1 giây. Vì vậy robot không đứng chờ vô hạn, còn lùi mù vẫn bị giới hạn tốc độ vào vùng sau chưa quan sát.
 

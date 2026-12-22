@@ -406,6 +406,7 @@ constexpr uint8_t kZzMaxStalls = 3;
 // v1.0: run time limit, counted from power-on: phase DONE (why=TIME_LIMIT), stopped until
 // reset. The robot cannot measure its battery (no divider on an ADC pin) and a sagging 3S pack
 // already reset the ESP32 at every motor start (2026-11-12, cells 3.88/3.78/3.96 V).
+// (2026-12-22: ROBOT_MAX_RUN_MIN is 10, the phone offers 3 / 5 / 10 - user choice.)
 // 15 min is an ASSUMED safe value (motor current not measured); set with setMaxRunUs
 // (ROBOT_MAX_RUN_MIN in robot_mode.hpp), 0 = no limit. Must stay below 71 min (micros wraps).
 constexpr uint32_t kZzMaxRunUs = 900000000UL;
@@ -432,10 +433,18 @@ class ZigzagDrive {
   // motion is re-decided after a settle (lane -> LaneStart re-aims and goes on, shift ->
   // AfterShift, reverse -> EndAssess), the reactive mode starts with a fresh sweep.
   // restart(): a new zigzag from where the robot stands (also from DONE); refused (false)
-  // while FAULT_HELD or after a BROWNOUT hold. Restarts the run clock.
+  // while FAULT_HELD or after a BROWNOUT hold. Restarts the run clock. 2026-12-22 (C): with the
+  // MPU calibrating (again) it waits in BOOT, standing still, like after power-on.
   void pause(uint32_t nowUs);
   void resume(uint32_t nowUs);
   bool restart(uint32_t nowUs, float yawDeg, ImuStatus imu);
+  // 2026-12-22 (user request): "Né vật cản" chosen on the phone = obstacle avoidance only
+  // (ReactiveOnly, why=AVOID_MODE), to film / compare with the zigzag. Used by the next
+  // restart() or at the end of BOOT. Power-on is always zigzag.
+  void setReactiveOnly(bool on) { reactiveChosen_ = on; }
+  // 2026-12-22 (B): the held IR stop was released from the phone. Stands (DONE, why=UNLOCKED)
+  // until restart().
+  void clearFault(uint32_t nowUs);
   // v1.4: stop for good before driving (phase DONE, why = `why`); the IR check still latches.
   // main.cpp calls it after a BROWNOUT reset (see ROBOT_BROWNOUT_HOLD).
   void hold(const char* why);
@@ -570,6 +579,7 @@ class ZigzagDrive {
   uint16_t regions_ = 1;
   const char* handOverWhy_ = "";
   uint32_t maxRunUs_ = kZzMaxRunUs;
+  bool reactiveChosen_ = false;  // setReactiveOnly
   float stallBaseCm_ = -1;       // front reading the progress is measured from (-1: none)
   uint32_t stallUs_ = 0, stallTickUs_ = 0;  // forward motor time without progress
   bool stallForward_ = false;    // the previous decision drove forward
@@ -585,7 +595,8 @@ class ZigzagDrive {
   uint16_t cliffs_ = 0;
   uint32_t runUs_ = 0, runTickUs_ = 0;  // run clock (see setMaxRunUs)
   bool runTicked_ = false;
-  // 2026-12-21: heading the robot faced when it handed over for NO_PIVOT_ROOM (a dead end).
+  // 2026-12-21: heading of the dead end that caused a hand-over (NO_PIVOT_ROOM ...; since the
+  // 2026-12-22 review the lane heading there, not the way the robot stood, see handOver).
   // When the reactive mode ends, a lane on the grid heading within kZzDeadEndAvoidDeg of it is
   // turned round (log 21/12 18:19: after each 20 s time-out the next lane drove back into the
   // dead end). Cleared when a lane starts.

@@ -35,19 +35,24 @@ void sendStatus(bool ctl, bool ok) {
   portENTER_CRITICAL(&remoteLock);
   s = status;
   const uint8_t minutes = inbox.minutes;
+  const bool avoid = inbox.avoid;
   portEXIT_CRITICAL(&remoteLock);
-  char json[320];
+  char json[448];
   std::snprintf(json, sizeof json,
                 "{\"ok\":%d,\"ctl\":%d,\"mode\":\"%s\",\"phase\":\"%s\",\"why\":\"%s\","
                 "\"lanes\":%u,\"run\":%lu,\"limit\":%lu,\"min\":%u,\"held\":%u,"
                 "\"irWhy\":\"%s\",\"brownout\":%u,\"cliffs\":%u,\"driving\":%u,"
-                "\"zigzag\":%u,\"boot\":\"%08lx\"}",
+                "\"zigzag\":%u,\"avoid\":%u,\"newmode\":%u,\"cal\":%u,\"irWait\":%u,"
+                "\"irOk\":%u,\"boot\":\"%08lx\"}",
                 ok ? 1 : 0, ctl ? 1 : 0, remoteModeName(static_cast<RemoteMode>(s.mode)), s.phase,
                 s.why, static_cast<unsigned>(s.lanes), static_cast<unsigned long>(s.runS),
                 static_cast<unsigned long>(s.limitS), static_cast<unsigned>(minutes),
                 static_cast<unsigned>(s.held), s.irWhy, static_cast<unsigned>(s.brownout),
                 static_cast<unsigned>(s.cliffs), static_cast<unsigned>(s.driving),
-                static_cast<unsigned>(s.zigzag), static_cast<unsigned long>(bootId));
+                static_cast<unsigned>(s.zigzag), avoid ? 1u : 0u,
+                static_cast<unsigned>(s.newMode), static_cast<unsigned>(s.cal),
+                static_cast<unsigned>(s.irWait), static_cast<unsigned>(s.irOk),
+                static_cast<unsigned long>(bootId));
   server->sendHeader("Cache-Control", "no-store");
   server->send(200, "application/json", json);
 }
@@ -55,7 +60,7 @@ void sendStatus(bool ctl, bool ok) {
 // GET /s?id=<page>  ->  status (also keeps / takes the control lock).
 void handleStatus() { sendStatus(control.touch(pageId(), micros()), true); }
 
-// GET /c?id=<page>&c=estop|run|pause|resume|time[&v=minutes]
+// GET /c?id=<page>&c=estop|run|pause|resume|time|mode[&v=minutes | 0 zigzag, 1 avoidance]
 // E-stop works from any page; the other buttons only from the page that controls.
 void handleCommand() {
   const String c = server->arg("c");
@@ -63,13 +68,15 @@ void handleCommand() {
   bool ok = false;
   if (c == "estop" || ctl) {
     uint8_t save = 0;
+    const long v = server->arg("v").toInt();
     portENTER_CRITICAL(&remoteLock);
     if (c == "estop") { ++inbox.estop; inbox.drive = Motion::Stop; ok = true; }
     else if (c == "run") { ++inbox.run; ok = true; }
     else if (c == "pause") { ++inbox.pause; inbox.drive = Motion::Stop; ok = true; }
     else if (c == "resume") { ++inbox.resume; ok = true; }
-    else if (c == "time") {
-      const long v = server->arg("v").toInt();
+    else if (c == "mode") {  // never saved: power-on is always zigzag
+      if (v == 0 || v == 1) { inbox.avoid = v == 1; ++inbox.modeSel; ok = true; }
+    } else if (c == "time") {
       for (uint8_t m : kRemoteMinutes)
         if (v == m) { inbox.minutes = m; ++inbox.time; save = m; ok = true; }
     }

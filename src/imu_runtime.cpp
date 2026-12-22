@@ -61,6 +61,22 @@ bool ImuRuntime::restartBus() {
   return configure();
 }
 
+bool ImuRuntime::recalibrate(uint32_t nowUs) {
+  if (status_ != ImuStatus::CalibrationFailed && status_ != ImuStatus::Lost) return false;
+  if (!restartBus()) {
+    status_ = ImuStatus::Lost;
+    return false;
+  }
+  failures_ = 0;
+  reinits_ = 0;
+  beginUs_ = nowUs;
+  lastReadUs_ = nowUs;
+  tracker_.beginCalibration();
+  calAttempt_ = 1;
+  status_ = ImuStatus::Calibrating;
+  return true;
+}
+
 void ImuRuntime::poll(uint32_t nowUs) {
   if (status_ != ImuStatus::Calibrating && status_ != ImuStatus::Ready) return;
   if (nowUs - lastReadUs_ < kImuPeriodUs) return;
@@ -70,6 +86,7 @@ void ImuRuntime::poll(uint32_t nowUs) {
     if (++failures_ >= kImuMaxFailures) {
       if (reinits_ < kImuMaxReinits && restartBus()) {
         ++reinits_;
+        if (reinitsTotal_ < 255) ++reinitsTotal_;
         failures_ = 0;  // try reading again; the yaw gap is clamped by the tracker
       } else {
         status_ = ImuStatus::Lost;

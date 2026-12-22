@@ -87,7 +87,8 @@ Decision SafetyRuntime::guardLocked() {
     deadlineExpired_ = false;
   }
   Decision result = interlock_.decide(applied_);
-  if (timedOut_ && (result.reason == StopReason::None || result.reason == StopReason::CliffRecovery))
+  if (timedOut_ && (result.reason == StopReason::None || result.reason == StopReason::CliffRecovery ||
+                    result.reason == StopReason::FloorWait))
     result = {Motion::Stop, StopReason::ControlTimeout};
   if (deadlineExpired_ && result.reason == StopReason::None)
     result = {Motion::Stop, StopReason::Settling};
@@ -158,6 +159,23 @@ bool SafetyRuntime::takeCliff() {
 IrFaultWhy SafetyRuntime::irFaultWhy() {
   portENTER_CRITICAL(&mux_);
   const IrFaultWhy r = interlock_.faultWhy();
+  portEXIT_CRITICAL(&mux_);
+  return r;
+}
+void SafetyRuntime::setParked(bool parked) {
+  portENTER_CRITICAL(&mux_);
+  interlock_.setParked(parked);
+  portEXIT_CRITICAL(&mux_);
+}
+bool SafetyRuntime::irReleasable() {
+  portENTER_CRITICAL(&mux_);
+  const bool r = interlock_.releasable();
+  portEXIT_CRITICAL(&mux_);
+  return r;
+}
+bool SafetyRuntime::releaseIr() {
+  portENTER_CRITICAL(&mux_);
+  const bool r = interlock_.release();
   portEXIT_CRITICAL(&mux_);
   return r;
 }

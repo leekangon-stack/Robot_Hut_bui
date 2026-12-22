@@ -9,10 +9,10 @@ const char* stopReasonName(StopReason reason) {
     case StopReason::None: return "NONE";
     case StopReason::NavigationWait: return "WAIT_FOR_PATH; AUTO_RECHECK";
     case StopReason::SensorWait: return "SENSOR_WAIT; AUTO_RETRY";
-    case StopReason::NoFloorOrIrSignalLost: return "NO FLOOR OR SIGNAL LOST; RESET REQUIRED";
+    case StopReason::NoFloorOrIrSignalLost: return "NO FLOOR OR SIGNAL LOST; HELD";
     case StopReason::RangeInitializing: return "SENSORS_NOT_READY";
     case StopReason::RangeRecovering: return "SENSOR_RECOVERY";
-    case StopReason::RangeFault: return "SENSOR_FAULT; RESET REQUIRED";
+    case StopReason::RangeFault: return "SENSOR_FAULT; AUTO_RETRY";
     case StopReason::AssessmentRequired: return "ASSESSMENT_REQUIRED";
     case StopReason::AvoidanceLimit: return "AVOIDANCE_LIMIT; RESET REQUIRED";
     case StopReason::ReverseLimit: return "REVERSE_LIMIT; RESET REQUIRED";
@@ -25,6 +25,7 @@ const char* stopReasonName(StopReason reason) {
     case StopReason::FrontTooClose: return "FRONT_TOO_CLOSE; RESET REQUIRED";
     case StopReason::CliffRecovery: return "CLIFF_BACKOFF";
     case StopReason::RemoteStop: return "REMOTE_STOP";
+    case StopReason::FloorWait: return "NO_FLOOR_WAIT";  // 22/12: picked up while parked
   }
   return "UNKNOWN";
 }

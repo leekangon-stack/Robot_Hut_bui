@@ -411,29 +411,47 @@ Decision ZigzagDrive::handOver(const char* why, uint32_t nowUs, uint32_t minUs) 
   const bool frontBlocked = hc < kZzFrontStartCm;
   const bool inDeadEnd = frontBlocked && hl < kZzPivotSideCm && hr < kZzPivotSideCm;
   bool deadEnd = false;
-  float heading = yaw_;
+  // 2026-12-22 review (B, user approved): the dead end's heading, not the way the robot happens to
+  // stand. Floor log 21/12 21:24 (41.4 s) and 22/12 (39.2 s): SWEEP_BLOCKED after the ~90 deg sweep
+  // pivot (yaw -92.5 / 87.1, lane 0): that yaw was taken as the way into the dead end, so the
+  // reactive mode backed SIDEWAYS toward the passage wall for ~12 s, or turned back in (87 -> 76
+  // deg). Known already (kept until a lane starts) -> that one; at a lane end that was blocked
+  // ahead -> the lane heading; else the nearest grid heading (the walls).
+  const float off = angleDiffDeg(yaw_, laneHeading_);
+  const bool laneEndBlocked = (step_ == ZigStep::ShiftAssess || step_ == ZigStep::EndAssess) &&
+                              laneEndCm_[1] < kZzFrontStartCm;
+  float heading = deadEndKnown_ ? deadEndHeading_
+                  : laneEndBlocked
+                      ? laneHeading_
+                      : norm(h0_ + 90.0f * std::round(angleDiffDeg(yaw_, h0_) / 90.0f));
+  // Turned well away from a blocked lane end and blocked there too: keep turning the same way.
+  const bool lockTurn = !uturn_ && laneEndBlocked && std::fabs(off) >= kZzDeadEndAvoidDeg &&
+                        (std::strcmp(why, "SWEEP_BLOCKED") == 0 ||
+                         std::strcmp(why, "NO_PIVOT_ROOM") == 0);
   if (uturn_) {
     deadEnd = true;
     heading = uturnGrid_;
+  } else if (lockTurn) {
+    deadEnd = true;
+    heading = laneHeading_;
   } else if (frontBlocked && (std::strcmp(why, "NO_PIVOT_ROOM") == 0 || inDeadEnd)) {
     deadEnd = true;
   }
   const bool backOut = deadEnd && frontBlocked && (uturn_ || std::strcmp(why, "NO_PIVOT_ROOM") == 0);
-  // Backing straight out is only along the dead end: a U-turn given up -> its lane heading (not
-  // a grid heading across the passage); otherwise the nearest grid heading (the lane).
-  const float axis = uturn_ ? uturnGrid_
-                            : norm(h0_ + 90.0f * std::round(angleDiffDeg(yaw_, h0_) / 90.0f));
   uturn_ = false;
   sweepStepping_ = false;
   if (deadEnd) {
     deadEndKnown_ = true;
     deadEndHeading_ = heading;
   }
-  if (backOut && std::fabs(angleDiffDeg(yaw_, axis)) <= kZzEscapeMaxDevDeg) {
+  // Backing straight out is only along the dead end (its heading), never across the passage.
+  if (backOut && std::fabs(angleDiffDeg(yaw_, heading)) <= kZzEscapeMaxDevDeg) {
     fallback_.resumeDeadEnd(nowUs);
   } else {
     fallback_.resume(nowUs);
   }
+  if (deadEnd) fallback_.setDeadEndEntry(heading);
+  if (lockTurn) fallback_.setTurnLock(off > 0 ? Motion::TurnLeft : Motion::TurnRight, heading);
   // 2026-12-21 (C): the reactive mode does not try the blocked rear again at once either.
   if (rearBlocked_) fallback_.setRearBlocked(nowUs);
   return stop(StopReason::Settling);
@@ -670,6 +688,12 @@ void ZigzagDrive::resume(uint32_t nowUs) {
   }
 }
 
+void ZigzagDrive::clearFault(uint32_t nowUs) {
+  if (phase_ != ZigPhase::FaultHeld) return;
+  fallback_.clearFloorHold(nowUs);
+  finish("UNLOCKED");
+}
+
 bool ZigzagDrive::restart(uint32_t nowUs, float yaw, ImuStatus imu) {
   if (!initialized_) begin(nowUs);
   if (phase_ == ZigPhase::FaultHeld) return false;
@@ -700,10 +724,18 @@ bool ZigzagDrive::restart(uint32_t nowUs, float yaw, ImuStatus imu) {
   rearNoMove_ = 0;
   sweepStepping_ = false;
   for (auto& v : laneEndCm_) v = 200;
-  if (imu != ImuStatus::Ready) {
-    handOverWhy_ = "NO_IMU";
+  if (imu == ImuStatus::Calibrating) {  // 2026-12-22 (C): stand still until the MPU is ready
+    phase_ = ZigPhase::Boot;
+    lanes_ = 0;
+    fallback_.startFresh(nowUs);  // (BOOT may end in the reactive mode)
+    return true;
+  }
+  if (reactiveChosen_ || imu != ImuStatus::Ready) {
+    handOverWhy_ = reactiveChosen_ ? "AVOID_MODE" : "NO_IMU";
+    lanes_ = 0;
     phase_ = ZigPhase::ReactiveOnly;
-    fallback_.resume(nowUs);
+    if (reactiveChosen_) fallback_.startFresh(nowUs);
+    else fallback_.resume(nowUs);
     return true;
   }
   ranges_.requireReady(nowUs);
@@ -815,8 +847,9 @@ Decision ZigzagDrive::plan(bool irFault, uint32_t nowUs, ImuStatus imu, float ya
     if (nowUs - bootUs_ < kZzBootHoldUs) return stop(StopReason::BootWait);
     // MPU recalibrating after a failed attempt: keep standing still, do not drive reactively.
     if (imu == ImuStatus::Calibrating) return stop(StopReason::BootWait);
-    if (!imuOk) {
-      handOverWhy_ = "NO_IMU";
+    if (reactiveChosen_ || !imuOk) {
+      handOverWhy_ = reactiveChosen_ ? "AVOID_MODE" : "NO_IMU";
+      lanes_ = 0;
       phase_ = ZigPhase::ReactiveOnly;
       return fallback_.tick(false, nowUs);  // plain autonomy-v4
     }
@@ -1177,11 +1210,12 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
         }
       }
       motionUs_ = nowUs;
+      // 2026-12-22 review (D): cleared for the one-go pivot too. Left set by a failed step pivot it
+      // gave a whole 90 deg pivot the steps' 3 cm abort limit instead of kZzPivotAbortCm.
+      sweepStepping_ = false;
       // 2026-12-21 evening (D): tight spot -> the sweep pivot in steps (kZzSweepMaxSteps).
-      if (c < kZzFrontStartCm || (toLeft ? l : r) < kZzEscapePivotSideCm) {
-        sweepStepping_ = false;
+      if (c < kZzFrontStartCm || (toLeft ? l : r) < kZzEscapePivotSideCm)
         return sweepStep(l, c, r, yaw, nowUs);
-      }
       return startTurn(sweepHeading_, ZigStep::ShiftAssess, yaw, 0, nowUs);
     }
     case ZigStep::ShiftAssess: {
@@ -1207,7 +1241,9 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
         // out is back -> go on turning the same way to 180 deg in steps (log 21/12 21:24 41.8 s:
         // a 92 deg turn, SWEEP_BLOCKED, then blind reverse pulses that did not move).
         const bool sweepLeft = angleDiffDeg(sweepHeading_, laneHeading_) > 0;
-        const bool otherBlocked = flippedThisEnd_ || sideMemory(!sweepLeft) < kZzPivotSideCm;
+        // 2026-12-22 review (B): sideEstimateCm, so the reading at the lane end counts when the
+        // side memory is empty (robot set down inside the passage).
+        const bool otherBlocked = flippedThisEnd_ || sideEstimateCm(!sweepLeft) < kZzPivotSideCm;
         if (otherBlocked && laneEndCm_[1] < kZzFrontStartCm) {
           Decision d;
           if (tryUTurn(angleDiffDeg(yaw, laneHeading_) > 0 ? 1 : -1, false, l, c, r, yaw, nowUs, d))

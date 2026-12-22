@@ -14,10 +14,18 @@
 //   2  Run / Pause / Resume. Run = new zigzag from here. Resume = continue the interrupted
 //      lane, or a new zigzag when the robot was driven by hand meanwhile.
 //   5  One phone controls (ControlLock); others only watch. E-stop works from any phone.
-//   7  Run time limit 5 / 10 / 15 min, kept in the ESP32 flash (saved by the web task).
+//   7  Run time limit 3 / 5 / 10 min (2026-12-22, was 5 / 10 / 15), kept in the ESP32 flash (saved by the web task).
 //   14 Manual drive: hold a button to move, release = stop. Forward / pivot are watched by
 //      the sonars; reverse is one blind 200 ms pulse (~7 cm) per press.
 //   +  Lost connection while driving by hand: stop after kRemoteHoldUs.
+// 2026-12-22 (user request / approved):
+//   +  Mode buttons Zigzag / Né vật cản. Zigzag is the main mode and always the one after
+//      power-on; obstacle avoidance is for filming and comparing the coverage. Choosing another
+//      mode while running pauses the robot; "Chạy" (or "Tiếp tục") then starts a new run.
+//   +  "Chạy" / "Tạm dừng" release a held IR stop once the floor is seen again
+//      (SafetyInterlock::release); "Chạy" is refused while the robot sees no floor.
+//   +  Manual drive is locked while the MPU6050 calibrates (12 of 14 failed calibrations in the
+//      logs 12/12..21/12 were driven by hand meanwhile).
 namespace robot {
 
 // A held manual button is re-sent every ~80 ms by the page; no message for this long = stop
@@ -34,7 +42,7 @@ constexpr uint32_t kRemoteReverseUs = 300000UL;
 // voltage, same reason as v1.4 brakeReverse_).
 constexpr uint32_t kRemoteBrakeUs = 150000UL;
 // Minutes the page offers (feature 7).
-constexpr uint8_t kRemoteMinutes[3] = {5, 10, 15};
+constexpr uint8_t kRemoteMinutes[3] = {3, 5, 10};
 
 enum class RemoteMode : uint8_t { Auto, Paused, EStop };
 enum class RemoteAction : uint8_t { None, Pause, Resume, Restart, EStop };
@@ -44,7 +52,9 @@ const char* remoteModeName(RemoteMode mode);
 struct RemoteInbox {
   uint32_t estop = 0, run = 0, pause = 0, resume = 0;
   uint32_t time = 0;          // set-time presses; minutes in `minutes`
-  uint8_t minutes = 15;
+  uint8_t minutes = 10;
+  uint32_t modeSel = 0;       // mode presses; the chosen mode in `avoid`
+  bool avoid = false;         // true = obstacle avoidance only, false = zigzag
   Motion drive = Motion::Stop;  // held manual button (Forward / TurnLeft / TurnRight / Stop)
   uint32_t driveUs = 0;       // micros() of the last manual message
   uint32_t reverse = 0;       // reverse presses (one pulse each)
@@ -91,26 +101,45 @@ class RemoteControl {
  public:
   // First call only records the counters (nothing pressed yet). main.cpp ignores manual
   // motion and Run while a BROWNOUT hold or a held fault is active.
-  RemoteAction update(const RemoteInbox& in, uint32_t nowUs) {
+  // canRun = false (IR stop held, or no floor under the parked robot): Run / Resume do nothing
+  // (runRefused()). canDrive = false (also while the MPU calibrates): a manual button only
+  // pauses, a reverse press is forgotten instead of moving the robot later.
+  RemoteAction update(const RemoteInbox& in, uint32_t nowUs, bool canRun = true,
+                      bool canDrive = true) {
+    refused_ = modeChanged_ = false;
     if (!started_) {
       seen_ = in;
       started_ = true;
       return RemoteAction::None;
     }
     RemoteAction act = RemoteAction::None;
+    if (in.modeSel != seen_.modeSel && in.avoid != avoid_) {
+      avoid_ = in.avoid;
+      modeChanged_ = true;
+      moved_ = true;  // Resume starts a new run too
+      if (mode_ == RemoteMode::Auto) { mode_ = RemoteMode::Paused; act = RemoteAction::Pause; }
+    }
     if (in.run != seen_.run) {
-      mode_ = RemoteMode::Auto;
-      moved_ = false;
-      act = RemoteAction::Restart;
+      if (canRun) {
+        mode_ = RemoteMode::Auto;
+        moved_ = false;
+        act = RemoteAction::Restart;
+      } else {
+        refused_ = true;
+      }
     }
     if (in.pause != seen_.pause) {
       if (mode_ == RemoteMode::Auto) { mode_ = RemoteMode::Paused; act = RemoteAction::Pause; }
       else if (mode_ == RemoteMode::EStop) { mode_ = RemoteMode::Paused; act = RemoteAction::None; }
     }
     if (in.resume != seen_.resume && mode_ == RemoteMode::Paused) {
-      mode_ = RemoteMode::Auto;
-      act = moved_ ? RemoteAction::Restart : RemoteAction::Resume;
-      moved_ = false;
+      if (canRun) {
+        mode_ = RemoteMode::Auto;
+        act = moved_ ? RemoteAction::Restart : RemoteAction::Resume;
+        moved_ = false;
+      } else {
+        refused_ = true;
+      }
     }
     const bool newReverse = in.reverse != seen_.reverse;
     const bool holding = in.drive != Motion::Stop && nowUs - in.driveUs < kRemoteHoldUs;
@@ -119,6 +148,7 @@ class RemoteControl {
       act = RemoteAction::Pause;
     }
     if (newReverse && mode_ == RemoteMode::Paused) reversePending_ = true;
+    if (!canDrive) { reversePending_ = false; reverseActive_ = false; }
     if (in.estop != seen_.estop) {  // last: always wins
       mode_ = RemoteMode::EStop;
       reversePending_ = false;
@@ -127,8 +157,18 @@ class RemoteControl {
     }
     seen_ = in;
     if (mode_ != RemoteMode::Paused) { reversePending_ = false; reverseActive_ = false; }
+    if (act == RemoteAction::Restart) ranAvoid_ = avoid_;
     return act;
   }
+  // Run or Pause pressed since the last update() (they release a held IR stop first).
+  bool unlockPressed(const RemoteInbox& in) const {
+    return started_ && (in.run != seen_.run || in.pause != seen_.pause);
+  }
+  void restartOnResume() { moved_ = true; }  // the interrupted run cannot go on
+  bool runRefused() const { return refused_; }      // by the last update()
+  bool modeChanged() const { return modeChanged_; }  // by the last update()
+  bool avoid() const { return avoid_; }              // mode of the next run
+  bool newMode() const { return avoid_ != ranAvoid_; }  // chosen, not started yet
 
   // Manual motion wanted now (Stop when none). Call only while mode() == Paused.
   Motion manual(const RemoteInbox& in, uint32_t nowUs) {
@@ -187,6 +227,8 @@ class RemoteControl {
   bool started_ = false;
   RemoteMode mode_ = RemoteMode::Auto;
   bool moved_ = false;
+  bool avoid_ = false, ranAvoid_ = false;  // chosen mode / mode of the last run
+  bool refused_ = false, modeChanged_ = false;
   bool reversePending_ = false, reverseActive_ = false;
   uint32_t reverseUs_ = 0;
   bool forwardBlocked_ = false;
@@ -216,5 +258,10 @@ struct RemoteStatus {
   uint16_t cliffs = 0;
   uint8_t driving = 0;        // a manual motion is applied now
   uint8_t zigzag = 0;         // ROBOT_ZIGZAG_MODE
+  // 2026-12-22
+  uint8_t newMode = 0;        // another mode was chosen, waiting for Run
+  uint8_t cal = 0;            // the MPU calibrates: no manual drive yet
+  uint8_t irWait = 0;         // picked up while parked: waiting for the floor
+  uint8_t irOk = 0;           // held IR stop: Run / Pause release it now
 };
 }  // namespace robot

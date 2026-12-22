@@ -299,8 +299,13 @@ bool BootDrive::lockedStep(float left, float front, float right, uint32_t nowUs,
   // the dead end). Bounded like any escape reverse (kReverseStopUs, motionDeadlineUs).
   const bool pastQuarter = yawValid_ && deadEndEntryValid_ &&
                            std::fabs(angleDiffDeg(yaw_, deadEndEntryYaw_)) > kDeadEndExitDeg;
+  if (lockReverses_ > 0 && nowUs - lockRefillUs_ >= kReverseRefillUs) {
+    --lockReverses_;
+    lockRefillUs_ = nowUs;
+  }
   if (enableReverse_ && !rearBlocked_ && !pastQuarter && lockReverses_ < kLockMaxReverses) {
     ++lockReverses_;
+    lockRefillUs_ = nowUs;
     if (backOutPulses_ < 0xFFFF) ++backOutPulses_;
     reverseFirst_ = false;
     const bool leftWorse = left <= right;
@@ -322,7 +327,15 @@ bool BootDrive::lockedStep(float left, float front, float right, uint32_t nowUs,
     out = ranges_.decide(Motion::Reverse, nowUs);
     return true;
   }
-  out = waitForPath(nowUs);  // stand and look again (never the other way)
+  // 2026-12-22 review (A): the locked way is used up. The other way if it has the step room (see
+  // kLockMaxReverses: standing here had no end without the MPU), else stand and look again.
+  const float otherSide = lockDir_ == Motion::TurnLeft ? right : left;
+  if (otherSide >= kStepPivotSideCm && front >= kStepPivotFrontCm) {
+    lockDir_ = Motion::Stop;
+    stepDir_ = Motion::Stop;
+    return false;
+  }
+  out = waitForPath(nowUs);
   return true;
 }
 Decision BootDrive::escapeStep(uint32_t nowUs) {
@@ -539,6 +552,7 @@ Decision BootDrive::tick(bool irFault, uint32_t nowUs) {
         deadEndEpisode_ = false;
         deadEnd_ = false;
         lockDir_ = Motion::Stop;  // (22/12 C)
+        lockReverses_ = 0;
       }
       return settle(nowUs);
     }
@@ -570,6 +584,23 @@ Decision BootDrive::tick(bool irFault, uint32_t nowUs) {
     reverseSegments_ = 0;
     turnsSinceBackup_ = 0;
     turnDirection_ = Motion::Stop;
+  }
+  // 2026-12-22 review (C, user approved): turned >= kDeadEndExitDeg out of a dead end by short
+  // step pivots, standing on a fresh sweep with the start room ahead: the way out. Only a normal
+  // pivot ended the episode, and in a ~60 cm passage no side ever has its 30 cm: the robot faced
+  // the open end and kept stepping round past it.
+  if (deadEndEpisode_ && phase_ == DrivePhase::Assess && yawValid_ && deadEndEntryValid_ &&
+      front >= kFrontStartCm && left > kSideStopCm && right > kSideStopCm &&
+      std::fabs(angleDiffDeg(yaw_, deadEndEntryYaw_)) >= kDeadEndExitDeg) {
+    bool fresh = true;
+    for (uint8_t i = 0; i < 3; ++i)
+      if (static_cast<int32_t>(ranges_.sample(i).triggeredUs - stoppedUs_) < 0) fresh = false;
+    if (fresh) {
+      turnRequired_ = deadEndEpisode_ = deadEnd_ = false;
+      reverseFirst_ = false;
+      lockDir_ = Motion::Stop;
+      lockReverses_ = 0;
+    }
   }
   if (turnRequired_ || left <= kSideStopCm || right <= kSideStopCm ||
       (wasRunning ? front <= kFrontStopCm : front < kFrontStartCm)) {
@@ -625,6 +656,16 @@ Decision BootDrive::tick(bool irFault, uint32_t nowUs) {
       if (!settledForEscape_) return settle(nowUs);
       reverseFirst_ = false;
       return reverse(nowUs);
+    }
+    // 2026-12-22 review: front <= kReverseTriggerCm here means no reverse is allowed (rear blocked,
+    // or turned away from the dead end). A normal pivot would be cut on its first tick by the
+    // "stop before reversing" rule above, again and again (2D MODEL, furnished room: L 17, C 17,
+    // R 35, ~32 s standing). Short checked steps instead, as everywhere else without a reverse.
+    if (enableReverse_ && front <= kReverseTriggerCm) {
+      Decision d;
+      if (lockedStep(left, front, right, nowUs, d)) return d;
+      if (stepPivot(left, front, right, nowUs, d)) return d;
+      return waitForPath(nowUs);
     }
     if (left >= kPivotSideCm || right >= kPivotSideCm) {
       // 2026-12-22 (C): under a turn lock only the locked side counts; no pivot room there ->

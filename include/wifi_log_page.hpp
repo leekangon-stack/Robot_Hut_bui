@@ -3,13 +3,18 @@
 
 // Phone page served at http://192.168.4.1 (see wifi_log.cpp), 2026-11-29:
 //   * always on top: E-STOP button and a one-line status (polls /s every 0.5 s)
-//   * tab "Chạy": Run / Pause / Resume, run time limit 5 / 10 / 15 min (/c)
+//   * tab "Chạy": Run / Pause / Resume, mode Zigzag / Né vật cản (2026-12-22), run time limit
+//     3 / 5 / 10 min (/c)
 //   * tab "Lái tay": hold-to-drive pad; a held button repeats /d every 80 ms, release sends
 //     stop; reverse = one pulse per press
 //   * tab "Log": problems found in the log (in Vietnamese, with what to do), the log lines
 //     around the latest problem, and the full log (/log every 0.3 s, as before: filter, hide FW,
 //     pause, mark, download, clear; up to 20000 lines, last 5000 kept in the browser).
 // Problem detection runs in the browser on the log lines the robot already sends.
+// 2026-12-22: problems and texts reviewed with the user, checked on the floor logs 12/12..21/12
+// (162 starts): sonar loss counts only after the first 5 s (67 starts were false alarms at
+// power-on) and names the sonar; the MPU problems are split; an IR stop is released by Chạy /
+// Tạm dừng; a dead end the robot cannot turn round in is reported.
 namespace robot {
 static const char kWifiLogPage[] PROGMEM = R"html(<!doctype html>
 <html lang="vi"><head><meta charset="utf-8">
@@ -36,10 +41,12 @@ main{padding:12px;display:flex;flex-direction:column;gap:10px}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .lbl{font-size:13px;color:var(--mut)}
 .seg{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.seg.two{grid-template-columns:1fr 1fr}
 .seg button{background:none;border:1px solid var(--b);color:var(--mut);border-radius:10px;height:42px;font-size:15px}
 .seg button.on{border:2px solid var(--acctx);color:var(--acctx);font-weight:600}
 .view .ctl{opacity:.4;pointer-events:none}
 #vw{display:none;font-size:13px;color:var(--ambtx)}.view #vw{display:block}
+#cw{display:none;font-size:13px;color:var(--ambtx)}.cal #cw{display:block}.cal .pad{opacity:.4;pointer-events:none}
 .pad{display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,86px);gap:10px;touch-action:none;user-select:none;-webkit-user-select:none}
 .pad button{background:#262d37;border:1px solid var(--b);border-radius:16px;color:var(--tx);font-size:34px;touch-action:none;user-select:none;-webkit-user-select:none}
 .pad button.dn{background:var(--acc);border-color:var(--acctx);color:var(--acctx)}
@@ -73,10 +80,13 @@ main{padding:12px;display:flex;flex-direction:column;gap:10px}
 <div id="vw">Chỉ xem: máy khác đang điều khiển robot (dừng khẩn vẫn dùng được).</div>
 <button class="btn pri ctl" data-c="run">▶ Chạy</button>
 <div class="row"><button class="btn ctl" data-c="pause">⏸ Tạm dừng</button><button class="btn ctl" data-c="resume">⏭ Tiếp tục</button></div>
+<div id="md"><div class="lbl">Chế độ</div>
+<div class="seg two ctl"><button data-z="0">Zigzag</button><button data-z="1">Né vật cản</button></div></div>
 <div id="tm"><div class="lbl">Thời gian chạy tối đa</div>
-<div class="seg ctl"><button data-m="5">5 phút</button><button data-m="10">10 phút</button><button data-m="15">15 phút</button></div></div>
+<div class="seg ctl"><button data-m="3">3 phút</button><button data-m="5">5 phút</button><button data-m="10">10 phút</button></div></div>
 </section>
 <section class="pane" id="p-drv">
+<div id="cw">Đang hiệu chuẩn, chờ khoảng 5 giây rồi mới lái tay được.</div>
 <div class="pad ctl">
 <span></span><button data-d="f">▲</button><span></span>
 <button data-d="l">⟲</button><button class="mid" disabled>robot</button><button data-d="r">⟳</button>
@@ -107,24 +117,25 @@ document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{document.que
 document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('on',p.id==='p-'+b.dataset.t));if(b.dataset.t==='log')render()});
 function status(){const st=$('st');let c='',t;
 if(!S||Date.now()-sOk>2500){t='Mất kết nối – kiểm tra WiFi Robot Hutbui'}
-else if(S.held==1){c='r';t='Đã dừng hẳn · IR: '+(IRW[S.irWhy]||S.irWhy)+' · cần reset'}
+else if(S.held==1){c='r';t='Đã dừng hẳn · IR: '+(IRW[S.irWhy]||S.irWhy)+(S.irWhy=='STILL_NO_FLOOR'?' · cần reset':S.irOk?' · bấm Chạy để đi lại':' · đặt xuống sàn, chờ 2 giây')}
 else if(S.held==2){c='r';t='Đã dừng hẳn · lỗi điều khiển · cần reset'}
 else if(S.brownout){c='a';t='Sụt nguồn · sạc/kiểm tra pin rồi tắt/bật nguồn'}
-else if(S.mode=='ESTOP'){c='r';t='Dừng khẩn · bấm Chạy để đi lại'}
-else if(S.mode=='PAUSED'){c='a';t='Tạm dừng'+(S.driving?' · đang lái tay':'')}
+else if(S.mode=='ESTOP'){c='r';t='Dừng khẩn · '+(S.irWait?'chưa thấy sàn, đặt robot xuống':'bấm Chạy để đi lại')}
+else if(S.mode=='PAUSED'){c='a';t='Tạm dừng'+(S.irWait?' · chưa thấy sàn, đặt robot xuống':S.driving?' · đang lái tay':S.newmode?' · đã chọn '+(S.avoid?'né vật cản':'zigzag')+', bấm Chạy':S.cal?' · đang hiệu chuẩn':'')}
 else if(S.phase=='DONE'){t='Xong · '+(WHY[S.why]||S.why||'dừng')}
 else if(S.phase=='BOOT'){t='Đang khởi động (đứng yên ~5 giây)…'}
-else{c='g';t='Đang chạy'+(S.zigzag&&S.phase!='REACTIVE_ONLY'&&S.phase!='REACTIVE'?' · làn '+S.lanes:' (né vật cản)')+(S.limit?' · còn '+mmss(S.limit-S.run):'')}
+else{c='g';t='Đang chạy'+(S.zigzag&&S.phase!='REACTIVE_ONLY'&&S.phase!='REACTIVE'?' · làn '+S.lanes:S.zigzag&&!S.avoid?' (né vật cản vì MPU6050 lỗi)':' (né vật cản)')+(S.limit?' · còn '+mmss(S.limit-S.run):'')}
 st.className=c;st.textContent=t;
-if(S){document.body.classList.toggle('view',!S.ctl);$('tm').style.display=S.zigzag?'':'none';
-document.querySelectorAll('.seg button').forEach(b=>b.classList.toggle('on',+b.dataset.m===S.min));
-$('sl').textContent=S.zigzag?S.lanes:'–';$('sr').textContent=mmss(S.run);$('sc').textContent=S.cliffs}}
+if(S){document.body.classList.toggle('view',!S.ctl);document.body.classList.toggle('cal',!!S.cal);$('tm').style.display=$('md').style.display=S.zigzag?'':'none';
+document.querySelectorAll('.seg button').forEach(b=>b.classList.toggle('on',b.dataset.z!==undefined?+b.dataset.z===S.avoid:+b.dataset.m===S.min));
+$('sl').textContent=S.zigzag&&S.phase!='REACTIVE_ONLY'?S.lanes:'–';$('sr').textContent=mmss(S.run);$('sc').textContent=S.cliffs}}
 async function getS(u){try{const c=new AbortController(),tm=setTimeout(()=>c.abort(),2000);const r=await fetch(u,{cache:'no-store',signal:c.signal});clearTimeout(tm);S=await r.json();sOk=Date.now();ctl=!!S.ctl}catch(e){}status()}
 function poll(){getS('/s?id='+ID).finally(()=>setTimeout(poll,500))}
 const cmd=(c,v)=>getS('/c?id='+ID+'&c='+c+(v?'&v='+v:''));
 $('es').onclick=()=>{stopDrive();cmd('estop')};
 document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>cmd(b.dataset.c));
-document.querySelectorAll('.seg button').forEach(b=>b.onclick=()=>cmd('time',b.dataset.m));
+document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>cmd('time',b.dataset.m));
+document.querySelectorAll('[data-z]').forEach(b=>b.onclick=()=>cmd('mode',b.dataset.z));
 let dm='',dt=0,press=0,dbtn=null;
 const dsend=m=>fetch('/d?id='+ID+'&m='+m+'&n='+press,{cache:'no-store'}).catch(()=>{});
 function stopDrive(){if(dt){clearInterval(dt);dt=0}if(dbtn)dbtn.classList.remove('dn');dbtn=null;if(dm){dm='';dsend('s')}}
@@ -138,7 +149,7 @@ window.addEventListener('blur',stopDrive);
 const MAX=20000,SHOW=2500,SAVE=5000,KEY='robotcv05-log';
 let lines=[],total=0,part='',next='0',boot='',paused=false,dirty=false,gen=0,full=false;
 const now=()=>new Date().toLocaleTimeString('vi-VN');
-let A;function resetA(){A={t:0,list:{},rise:0,stall:0,trouble:0,turnFail:0,imuRe:0,last:-1,lastAt:0,lastLevel:''}}resetA();
+let A;function resetA(){A={t:0,list:{},rise:{L:0,C:0,R:0},avoid:false,stall:0,trouble:0,turnFail:0,imuRe:0,ut:0,utFail:0,last:-1,lastAt:0,lastLevel:''}}resetA();
 function add(key,level,title,fix,abs,move){const o=A.list[key];
 if(o){o.title=title;o.fix=fix;if(!move)return;o.at=A.t;o.abs=abs}else A.list[key]={level,title,fix,at:A.t,abs};
 if(level==='r'||A.lastLevel!=='r'){A.last=abs;A.lastAt=A.t;A.lastLevel=level}}
@@ -146,16 +157,25 @@ function scan(l,abs){const tm=/\bt=(\d+)/.exec(l);if(tm)A.t=+tm[1];let m;
 if(l.startsWith('BOOT RESET=')){resetA();const r=l.slice(11).trim();
 if(r==='BROWNOUT')add('bo','a','Robot vừa khởi động lại vì sụt nguồn','Sạc cân bằng pin, siết dây nguồn L298N; tắt/bật nguồn để chạy lại.',abs);
 else if(/PANIC|WDT/.test(r))add('crash','r','Robot khởi động lại vì lỗi chương trình ('+r+')','Bấm Tải về và gửi log để kiểm tra.',abs);return}
-if((m=/IR_HELD why=(\w+)/.exec(l))){const w=m[1],fx={NOT_FORWARD:'Robot có bị nhấc lên, hoặc đứng sát mép khi quay? Kiểm tra dây IR GPIO16 rồi reset.',SHORT_PATH:'Đưa robot ra xa mép rồi reset.',STILL_NO_FLOOR:'Có thể dây IR tuột hoặc robot bị nhấc lên. Kiểm tra dây GPIO16 rồi reset.',TOO_MANY_EDGES:'Robot bị mép vây quanh: đưa ra chỗ rộng rồi reset.'};
+if(l.startsWith('REMOTE ')){if(l.startsWith('REMOTE UNLOCK'))delete A.list.ir;
+if((m=/^REMOTE MODE (\w+)/.exec(l))){A.avoid=m[1]==='avoid';if(A.avoid)delete A.list.imu}return}
+if((m=/IR_HELD why=(\w+)/.exec(l))){const w=m[1],go=', chờ 2 giây rồi bấm Chạy để đi lại (hoặc Tạm dừng để chỉ mở khoá).',fx={NOT_FORWARD:'Robot bị nhấc lên? Đặt xuống sàn'+go+' Nếu không nhấc, kiểm tra dây IR GPIO16.',SHORT_PATH:'Đưa robot ra xa mép'+go,STILL_NO_FLOOR:'Có thể dây IR tuột hoặc robot bị nhấc lên. Kiểm tra dây GPIO16 rồi reset.',TOO_MANY_EDGES:'Robot bị mép vây quanh: đưa ra chỗ rộng'+go};
 add('ir','r','IR dừng hẳn: '+(IRW[w]||w),fx[w]||'Kiểm tra cảm biến IR rồi reset.',abs);return}
 if(/CONTROL_TIMEOUT/.test(l))add('ct','r','Lệnh động cơ bị treo (CONTROL_TIMEOUT)','Lỗi phần mềm: bấm Tải về, gửi log; reset để chạy tiếp.',abs);
-if(/SENSOR_FAULT/.test(l))add('sf','r','Siêu âm hỏng (SENSOR_FAULT)','Kiểm tra dây và nguồn 5V của 3 siêu âm, rồi reset.',abs);
-if(/RANGE=NO_RISE/.test(l)){A.rise++;if(A.rise>=3)add('rise','a','Siêu âm mất tín hiệu '+A.rise+' lần','Thường do nhiễu động cơ hoặc pin yếu: kiểm tra dây siêu âm, tụ chống nhiễu, pin.',abs,1)}
-if(/YAW=\?(CAL_FAIL|LOST|MISSING)|why=(NO_IMU|IMU_LOST)/.test(l))add('imu','a','MPU6050 lỗi: robot chỉ né vật cản, không zigzag','Kiểm tra dây SDA 17 / SCL 18 và nguồn MPU6050.',abs);
+if(/SENSOR=FAULT_HELD/.test(l)&&/STOP=SENSOR_(WAIT|FAULT)/.test(l))add('sf','a','Siêu âm chưa đọc ổn định, robot đang thử lại','Kiểm tra vật che trước siêu âm, dây và nguồn 5V. Không cần reset.',abs);
+if(A.t>5000&&(m=/CHANNEL=(\w) RANGE=NO_RISE/.exec(l))){A.rise[m[1]]++;const r=A.rise,n=r.L+r.C+r.R;
+if(n>=3)add('rise','a','Siêu âm '+[['L','trái'],['C','giữa'],['R','phải']].filter(x=>r[x[0]]).map(x=>x[1]).join(', ')+' mất tín hiệu '+n+' lần','Thường do nhiễu động cơ hoặc pin yếu: kiểm tra dây của siêu âm đó, tụ chống nhiễu, pin.',abs,1)}
+if(/why=AVOID_MODE/.test(l))A.avoid=true;
+if((m=/YAW=(\?CAL_FAIL|\?LOST|\?MISSING|-?\d)/.exec(l))){if(m[1][0]!=='?')delete A.list.imu;
+else if(!A.avoid){const w=m[1].slice(1),tail=': robot chỉ né vật cản, không zigzag';
+if(w==='CAL_FAIL')add('imu','a','Hiệu chuẩn MPU6050 hỏng'+tail,'Đặt robot đứng yên trên sàn rồi bấm Chạy để hiệu chuẩn lại. Không chạm vào robot trong khoảng 10 giây đó.',abs);
+else if(w==='LOST')add('imu','a','Mất MPU6050 giữa chừng'+tail,'Đặt robot đứng yên rồi bấm Chạy để thử lại. Nếu vẫn lỗi: tắt nguồn, cắm chặt dây SDA 17 / SCL 18.',abs);
+else add('imu','a','Không thấy MPU6050'+tail,'Kiểm tra dây SDA 17 / SCL 18 và nguồn MPU6050, rồi tắt/bật nguồn.',abs)}}
 if(l.startsWith('ZZ')){
 if((m=/ imuRe=(\d+)/.exec(l))&&+m[1]>A.imuRe){A.imuRe=+m[1];add('imure','a','Bus MPU phải khởi động lại '+A.imuRe+' lần','Dây I2C lỏng hoặc nhiễu: siết dây SDA 17 / SCL 18.',abs,1)}
 if((m=/ stall=(\d+)/.exec(l))&&+m[1]>A.stall){A.stall=+m[1];add('stall','a','Kẹt bánh '+A.stall+' lần (NO_MOTION)','Vướng dây/thảm, pin yếu hoặc dây động cơ lỏng.',abs,1)}
-if((m=/ trouble=(\d+)/.exec(l))){const n=+m[1];if(n>A.trouble&&/why=TURN_FAILED/.test(l)){A.turnFail++;add('turn','a','Quay bị kẹt '+A.turnFail+' lần','Ma sát đầu xe khi quay: nên lắp bánh tự do phía trước, kiểm tra pin.',abs,1)}A.trouble=Math.max(A.trouble,n)}}}
+if((m=/ trouble=(\d+)/.exec(l))){const n=+m[1];if(n>A.trouble&&/why=TURN_FAILED/.test(l)){A.turnFail++;add('turn','a','Quay bị kẹt '+A.turnFail+' lần','Kiểm tra bánh tự do có xoay được không, vật vướng dưới bánh, pin.',abs,1)}A.trouble=Math.max(A.trouble,n)}
+if((m=/ uturn=\d+\/(\d+)/.exec(l))&&+m[1]>A.ut&&/why=UTURN_(BLOCKED|STEPS)/.test(l)){A.ut=+m[1];A.utFail++;if(A.utFail>=2)add('dead','a','Kẹt trong ngõ hẹp: quay đầu không được '+A.utFail+' lần','Bấm Tạm dừng, rồi lái tay đưa robot ra chỗ rộng hơn.',abs,1)}}}
 function issues(){const L=Object.values(A.list).sort((a,b)=>(a.level==='r'?0:1)-(b.level==='r'?0:1)||b.at-a.at),box=$('iss');box.textContent='';
 if(!L.length){const d=document.createElement('div');d.className='iss g';d.innerHTML='<b>✓ Không có lỗi</b>';box.appendChild(d)}
 L.forEach(o=>{const d=document.createElement('div');d.className='iss '+o.level;const b=document.createElement('b');b.textContent=o.title;

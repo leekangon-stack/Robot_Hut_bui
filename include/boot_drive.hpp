@@ -106,8 +106,13 @@ constexpr float kStepPivotFrontCm = 5.0f;
 // the turning-side diagonal got to ~7..9 cm (4 times), U-turn done in 15 s. In a dead-end
 // episode the first pivot's direction (or the zigzag's U-turn direction, setTurnLock) is kept
 // for every pivot until the episode ends (kDeadEndExitDeg); no room that way -> one reverse
-// pulse (rear check, at most kLockMaxReverses, only while turned <= kDeadEndExitDeg), else stand
-// and look again. Never the other way.
+// pulse (rear check, at most kLockMaxReverses, only while turned <= kDeadEndExitDeg).
+// 2026-12-22 review (A, user approved): "never the other way" could stand for good once the
+// pulses were used up. Scratch 2D MODEL of a 63 cm dead end (not a floor measurement), 100 runs:
+// up to ~21 s standing with the MPU (until the zigzag's 20 s limit), 28 runs standing > 25 s
+// without it, up to the 2 min end (MISSING / CAL_FAIL: nothing else ends the lock). Now the lock is given up when the
+// locked way is used up and the other way has the step room; a used pulse comes back after
+// kReverseRefillUs like every blind reverse, and giving up the lock does not renew them.
 constexpr uint8_t kLockMaxReverses = 4;
 class BootDrive {
  public:
@@ -119,6 +124,20 @@ class BootDrive {
   // usual. Budgets start fresh and the first move is a pivot (never straight back into the
   // obstacle that caused the hand-over). Does not clear a held IR fault.
   void resume(uint32_t nowUs);
+  // 2026-12-22: a run started on the phone ("Né vật cản"): like resume, but as after power-on -
+  // straight ahead when the way is clear (resume pivots first, it follows an obstacle).
+  void startFresh(uint32_t nowUs) {
+    resume(nowUs);
+    turnRequired_ = false;
+    turnDirection_ = Motion::Stop;
+  }
+  // 2026-12-22 (B): the held IR stop was released from the phone (SafetyInterlock::release).
+  void clearFloorHold(uint32_t nowUs) {
+    if (heldReason_ != StopReason::NoFloorOrIrSignalLost) return;
+    heldReason_ = StopReason::None;
+    phase_ = bootFinished_ ? DrivePhase::Assess : DrivePhase::BootWait;
+    resume(nowUs);
+  }
   // 2026-11-29: the safety layer backed off a floor edge (IR): stop, settle, fresh sweep and
   // pivot first (never straight on toward the edge), like a hand-over.
   void onCliff(uint32_t nowUs) { resume(nowUs); }
@@ -160,6 +179,13 @@ class BootDrive {
     deadEndEntryYaw_ = entryYaw;
     deadEndEntryValid_ = yawValid_;
   }
+  // 2026-12-22 review (B): the dead end's real heading for the episode (the robot may stand
+  // angled in it at the hand-over). Forward only after turning kDeadEndExitDeg from there.
+  void setDeadEndEntry(float entryYaw) {
+    deadEndEpisode_ = true;
+    deadEndEntryYaw_ = entryYaw;
+    deadEndEntryValid_ = yawValid_;
+  }
   bool turnLocked() const { return deadEndEpisode_ && lockDir_ != Motion::Stop; }
   bool rearBlocked() const { return rearBlocked_; }
   uint16_t rearStuck() const { return rearStuck_; }
@@ -194,13 +220,11 @@ class BootDrive {
   Decision startEscape(float left, float front, float right, uint32_t nowUs);
   // (C) one kStepPivotUs pivot instead of standing still; false = no side has the room.
   bool stepPivot(float left, float front, float right, uint32_t nowUs, Decision& out);
-  // (22/12 C) under a turn lock: step the locked way, else one reverse pulse, else stand.
+  // (22/12 C) under a turn lock: step the locked way, else one reverse pulse, else give up the
+  // lock if the other way has room (returns false: plan as without a lock), else stand.
   bool lockedStep(float left, float front, float right, uint32_t nowUs, Decision& out);
   void lockFromTurn(Motion dir) {  // the first pivot of a dead-end episode sets the lock
-    if (deadEndEpisode_ && lockDir_ == Motion::Stop) {
-      lockDir_ = dir;
-      lockReverses_ = 0;
-    }
+    if (deadEndEpisode_ && lockDir_ == Motion::Stop) lockDir_ = dir;
   }
   Decision escapeStep(uint32_t nowUs);
   void refillReverseBudget(uint32_t nowUs);
@@ -249,7 +273,8 @@ class BootDrive {
   uint32_t escapePivotUs_ = kEscapePivotMaxUs;
   Motion stepDir_ = Motion::Stop;         // (C) direction of the last step pivot
   Motion lockDir_ = Motion::Stop;         // (22/12 C) turn lock in a dead-end episode
-  uint8_t lockReverses_ = 0;              // reverse pulses used under the lock
+  uint8_t lockReverses_ = 0;              // reverse pulses used under a lock in this episode
+  uint32_t lockRefillUs_ = 0;             // one returns per kReverseRefillUs
   uint8_t lastEscape_ = 0;  // 0 none, 1 pivot, 2 reverse
   uint8_t escapeChannel_ = 0;
   float escapeStartCm_ = 0;

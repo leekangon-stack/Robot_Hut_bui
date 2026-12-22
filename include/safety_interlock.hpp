@@ -7,7 +7,7 @@ enum class DrivePhase { SensorOnly, BootWait, Assess, Running, Reversing, Turnin
 enum class StopReason { None, NoFloorOrIrSignalLost, RangeInitializing,
                         RangeRecovering, RangeFault, AssessmentRequired,
                         BootWait, PathBlocked, FrontTooClose, Settling, NoEscape, AvoidanceLimit, ReverseLimit, SideBlocked, ControlTimeout, NavigationWait, SensorWait,
-                        CliffRecovery, RemoteStop };
+                        CliffRecovery, RemoteStop, FloorWait };
 struct Decision {
   Motion motion;
   StopReason reason;
@@ -61,6 +61,21 @@ constexpr uint32_t kCliffFreeRunUs = 2000000UL;  // ~68 cm at 34 cm/s
 // Speeds used to turn forward time into allowed reverse time.
 constexpr float kCliffForwardCmPerS = 34.0f;
 constexpr float kCliffReverseCmPerS = 35.0f;
+// ---------------------------------------------------------------------------------------------
+// 2026-12-22 (user approved A + B): fewer resets after an IR stop. Floor logs 12/12..21/12, 162
+// starts: 73 held stops NOT_FORWARD, 51 of them while the robot had stood >= 1 s paused / e-stopped
+// / DONE (it was picked up), and after 69 of the 73 the IR saw the floor again.
+//
+// (A) PARKED (setParked: the phone paused / e-stopped the robot, or the run is DONE) and stopped
+// at least kIrParkedUs: HIGH is not a held stop. Every motion is refused (StopReason::FloorWait)
+// until the floor was seen kIrFloorBackUs without a break. 1 s = the split used on the logs (the
+// robot has coasted out after ~0.2 s).
+constexpr uint32_t kIrParkedUs = 1000000UL;
+constexpr uint32_t kIrFloorBackUs = 1000000UL;
+// (B) A held stop is released by a button on the phone (release()), never by itself, and only
+// after the IR has seen the floor this long without a break. Not STILL_NO_FLOOR: the wire may be
+// off (it stays held until reset), and a CONTROL_TIMEOUT is not touched.
+constexpr uint32_t kIrUnlockUs = 2000000UL;
 
 enum class CliffState { Clear, Brake, Reverse, Margin, Settle, Fault };
 // Why the IR stop is held (for the log): 0 none.
@@ -84,10 +99,31 @@ class SafetyInterlock {
     started_ = true;
     lastUs_ = nowUs;
     switch (state_) {
-      case CliffState::Fault:
+      case CliffState::Fault:  // only watched for release()
+        if (high) {
+          low_ = false;
+        } else if (!low_) {
+          low_ = true;
+          lowSinceUs_ = nowUs;
+        }
         return;
       case CliffState::Clear:
+        if (lifted_) {  // (A) picked up while parked: no motion until the floor is back
+          if (high) {
+            lowSinceUs_ = nowUs;
+            if (!parked_) fail(IrFaultWhy::NotDrivingForward);  // a planner took over: held
+          } else if (nowUs - lowSinceUs_ >= kIrFloorBackUs) {
+            standFresh(nowUs);
+          }
+          return;
+        }
         track(applied, dt, nowUs);
+        if (high && parked_ && applied == Motion::Stop && moving_ == Motion::Stop &&
+            nowUs - stopUs_ >= kIrParkedUs) {
+          lifted_ = true;
+          lowSinceUs_ = nowUs;
+          return;
+        }
         if (high) startCliff(applied, nowUs);
         return;
       case CliffState::Brake:
@@ -145,9 +181,25 @@ class SafetyInterlock {
   Decision decide(Motion requested) const {
     if (state_ == CliffState::Fault) return {Motion::Stop, StopReason::NoFloorOrIrSignalLost};
     if (recovering()) return {forced(), StopReason::CliffRecovery};
+    if (lifted_) return {Motion::Stop, StopReason::FloorWait};
     return {requested, StopReason::None};
   }
   bool fault() const { return state_ == CliffState::Fault; }
+  // (A) No planner is driving: paused / e-stopped from the phone, or DONE.
+  void setParked(bool parked) { parked_ = parked; }
+  bool waitingForFloor() const { return lifted_; }
+  // (B) The held stop may be released: the floor has been seen for kIrUnlockUs.
+  bool releasable() const {
+    return state_ == CliffState::Fault && why_ != IrFaultWhy::StillNoFloor && low_ &&
+           lastUs_ - lowSinceUs_ >= kIrUnlockUs;
+  }
+  bool release() {
+    if (!releasable()) return false;
+    state_ = CliffState::Clear;
+    why_ = IrFaultWhy::None;
+    standFresh(lastUs_);
+    return true;
+  }
   // Backing off an edge: the safety layer drives (Stop / Reverse), planner requests are ignored.
   bool recovering() const { return state_ != CliffState::Clear && state_ != CliffState::Fault; }
   Motion forced() const {
@@ -210,6 +262,18 @@ class SafetyInterlock {
     state_ = CliffState::Fault;
     why_ = why;
     cliffDone_ = false;
+    lifted_ = false;
+    low_ = false;  // release() needs a fresh kIrUnlockUs of floor
+  }
+  // The robot was probably moved by hand: nothing is known about the floor behind it.
+  void standFresh(uint32_t nowUs) {
+    lifted_ = false;
+    low_ = false;
+    cliffDone_ = false;
+    moving_ = lastMoving_ = Motion::Stop;
+    stopUs_ = nowUs;
+    forwardUs_ = 0;
+    nearEdges_ = 0;
   }
 
   CliffState state_ = CliffState::Clear;
@@ -223,6 +287,8 @@ class SafetyInterlock {
   uint32_t stateUs_ = 0, reverseStartUs_ = 0, lowSinceUs_ = 0, marginEndUs_ = 0;
   uint32_t budgetUs_ = 0, backedUs_ = 0;
   bool low_ = false;
+  bool parked_ = false;  // (A) setParked
+  bool lifted_ = false;  // (A) HIGH while parked: waiting for the floor
   bool cliffDone_ = false;
   uint16_t cliffs_ = 0;
   uint8_t nearEdges_ = 0;  // edges since the last free straight run (kCliffFreeRunUs)
