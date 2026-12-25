@@ -233,6 +233,6 @@ Log xem được ở tab Log trên điện thoại hoặc qua cáp USB.
 - Luôn sạc ở chế độ cân bằng (BALANCE). Không dùng pin bị phồng hoặc có cell lệch trên 0,1 V.
 - Nếu log báo `BROWNOUT`: kiểm tra pin, siết lại dây nguồn ở L298N và mạch hạ áp, gắn tụ lọc ở ngõ vào L298N và ngõ ra mạch hạ áp.
 
-## Tài liệu khác
+## Thư mục kiểm tra
 
-Thư mục `docs/` lưu hồ sơ thiết kế và kiểm tra của các bản trước (tháng 10 và 11/2026). Thư mục `tests/` là các bài kiểm tra trên máy tính dùng tới ngày 12/12/2026, chưa cập nhật theo ngưỡng của bản cuối. Khi hai thư mục này khác với README thì lấy README và mã nguồn làm chuẩn.
+Thư mục `tests/` là các bài kiểm tra trên máy tính dùng tới ngày 12/12/2026, chưa cập nhật theo ngưỡng của bản cuối. Khi khác với README thì lấy README và mã nguồn làm chuẩn.
