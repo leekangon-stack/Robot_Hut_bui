@@ -1,9 +1,7 @@
 #include "safety_runtime.hpp"
 #include <Arduino.h>
 #include "robot_mode.hpp"
-#ifdef ARDUINO_ARCH_ESP32
 #include <esp_timer.h>
-#endif
 
 namespace robot {
 namespace {
@@ -65,7 +63,6 @@ void SafetyRuntime::begin() {
   pinMode(kIrPin, INPUT_PULLUP);
   interlock_.observeIr(irHigh(), Motion::Stop, micros());
   initialized_ = true;
-#ifdef ARDUINO_ARCH_ESP32
   esp_timer_create_args_t args{};
   args.callback = [](void* owner) { static_cast<SafetyRuntime*>(owner)->serviceWatchdog(); };
   args.arg = this;
@@ -77,7 +74,6 @@ void SafetyRuntime::begin() {
     esp_timer_delete(timer);
     timedOut_ = true;
   }
-#endif
 }
 void SafetyRuntime::apply(Decision result) {
   if (result.motion != applied_) {

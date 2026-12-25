@@ -19,10 +19,8 @@ namespace robot {
 //   avoidance / hand driving: keeps the heading the robot had kHoldStartUs after it set off
 // The stop-and-turn at 8 deg stays as the backup. No MPU (YAW=?...) = no cuts, as before.
 //
-// The gains come from a small PC MODEL (not in the repo: wheel lag 0.06..0.2 s, 30..55 cm/s, a cut
-// working x0.4..x2 as well as expected), NOT from the floor. In it, today's veer stays within
-// ~2 deg in the first lane and ~0.3 deg later; twice that veer within 4 deg; starting 7 deg off it
-// overshoots <= 1.3 deg. Check on the floor with the HOLD lines in the log (main.cpp).
+// The gains are CALCULATED (wheel lag 0.06..0.2 s, 30..55 cm/s), NOT tuned on the floor. Check
+// them with the HOLD lines in the log (main.cpp).
 enum class WheelCut : int8_t { None = 0, Left = 1, Right = -1 };
 
 // No cut in the first moment: both wheels need the full voltage to set off, and a turn just

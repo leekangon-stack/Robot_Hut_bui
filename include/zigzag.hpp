@@ -28,15 +28,13 @@ namespace robot {
 // v5 (2026-11-11): was 18 cm. Floor logs 2026-11-10/11: the stop was decided at a front reading
 // of 12..17 cm and the robot ended 5..8 cm from the wall (log 2 lane 8: 6.9 cm with the left
 // front corner at 3.0 cm; log 3: 5.3..8.2 cm; log 4: 5.6..6.7 cm), so almost every lane end
-// needed a backup. 22 cm -> it should end ~10..15 cm from the wall. (24 was proposed; the 2D
-// simulation then lost ~10 % coverage in the furnished room, below the reactive mode; 22 keeps
-// v4 coverage: empty 69.5 %, furnished 32.5 %, 4.5 x 3.5 m 72.3 %.)
+// needed a backup. 22 cm -> it should end ~10..15 cm from the wall.
 // 2026-12-12: 22 -> 18 (user request: get closer to walls). Floor log 12/12 (caster fitted):
 // stops decided at a front reading of 19.2..23.3 cm settled at 15.6..17.9 cm (21.8 -> 17.9,
 // 22.1 -> 16.1, 20.4 -> 15.9, 23.3 -> 16.8, 19.2 -> 15.6: 3.6..6.5 cm of coast), i.e. ~16 cm
 // from the wall while a pivot needs only ~2 cm ahead (28 cm corner circle - 26 cm axle) + 3 cm
 // margin. 18 should end ~12 cm from the wall (v4 with 18 once ended 5..8 cm, weak battery and
-// no caster then). Not re-simulated (user no longer uses the simulation).
+// no caster then).
 // 2026-12-17: 18 -> 10 (user request: the robot ends far from the wall, a pivot has room to
 // spare ahead; wanted ~5 cm). A stop decided at threshold T ends ~T - 5 cm: each sonar is
 // sampled every ~0.2 s (~4 cm at the 20.5 cm/s measured on 15/12 with the suction motor), and
@@ -81,8 +79,7 @@ constexpr float kZzShiftSideStopCm = 15.0f; // shift (end wall is ~25 cm beside 
 // 2026-12-18: 5 -> 10 with the front stop 10 -> 15 (faster new motors, user request +5 cm):
 // keeps the same relation to the front stop; lane ends may now back up more often.
 constexpr float kZzReverseTriggerCm = 10.0f;
-// Sideways shift needs this much room ahead (unchanged; 32 cost ~7 % coverage in the furnished
-// simulation because fewer shifts were tried).
+// Sideways shift needs this much room ahead.
 // 2026-12-12: 28 -> 24 with the front stop 22 -> 18 (stop + 6): the last lane runs ~4 cm closer
 // to the side wall.
 // 2026-12-17: 24 -> 16 with the front stop 18 -> 10 (stop + 6).
@@ -155,15 +152,14 @@ constexpr float kZzSideMemoryFrontCm = 40.0f;
 // (dead end, run 1): lane started with C = 30 cm and L/R = 17.2 / 18.3 cm (0.58..0.61 x C),
 // nothing was remembered, so both pivots were tried and only stopped at 6.9 / 4.9 cm.
 // Only at the lane start: applied while driving (ratio 0.75..1.2) a corner seen at an angle
-// was taken for a side wall and the 2D simulation started 20 deg off the walls fell to 13 %.
+// would be taken for a side wall.
 constexpr float kZzSideNotEndWallRatio = 0.8f;
 // v1.1 (2026-11-16): WHILE DRIVING with the front at C <= 40 cm, a diagonal reading below this
 // x C is a side object too. The end wall can never read that short: square on ~1.41 x C, the
 // robot 30 deg off it ~0.9 x C, even 45 deg off ~0.71 x C (cos t / cos(45 - t)). Floor log 16/11
 // (test 1, lane 1): the lane ran only ~24 cm, the side readings L = 9.8 cm (C = 38.3, 0.26 x C)
 // and R = 16.9 cm (C = 37.3, 0.45 x C) were dropped, the memory was empty and both pivots at
-// the lane end were only stopped at 6.8 / 5.6 cm. (0.75..1.2 while driving cost the 20 deg
-// simulation a lot in v5.2; 0.5 keeps every corner seen at an angle out.)
+// the lane end were only stopped at 6.8 / 5.6 cm. (0.5 keeps every corner seen at an angle out.)
 constexpr float kZzSideNotEndWallDrivingRatio = 0.5f;
 // v1.1: a diagonal reading that falls fast ends the lane before the next sample is too late.
 // Each side sonar is sampled every ~195 ms (6.6 cm of travel at 34 cm/s); an object coming in
@@ -172,11 +168,9 @@ constexpr float kZzSideNotEndWallDrivingRatio = 0.5f;
 // (bai 3, lane 7), L 39 -> 22.9 -> touching (bai 2, lane 3). Rule: reading <= kZzClosingMaxCm,
 // fell >= kZzClosingMinDropCm since the previous sample of that sonar in this lane, and two
 // more such steps (the next sample + braking) would reach kZzClosingPredictCm -> stop now.
-// Why 5 (2D sim 16/11): predicting down to the 13 cm side stop also ended lanes at every face
-// ahead of a front corner (a diagonal falls ~9 cm per sample toward any wall ahead): furnished
-// room 32.5 -> 26.0 % (below the reactive mode). With 5 the coverage stays (32.4 %) and the
-// floor cases still stop: R 16.6 cm falling ~8 per sample -> 0.6; L ~16 falling ~6.5 -> 3.
-// The 30 cm cap is not critical (20..30 gave the same simulation).
+// Why 5: predicting down to the 13 cm side stop would also end lanes at every face ahead of a
+// front corner (a diagonal falls ~9 cm per sample toward any wall ahead). With 5 the floor
+// cases still stop: R 16.6 cm falling ~8 per sample -> 0.6; L ~16 falling ~6.5 -> 3.
 // Driving parallel to a wall the reading stays within ~1 cm (noise), so it never triggers.
 constexpr float kZzClosingMaxCm = 30.0f;
 constexpr float kZzClosingMinDropCm = 3.0f;
@@ -215,9 +209,7 @@ constexpr uint32_t kZzMaxForwardStepUs = 50000UL;  // one loop gap counted at mo
 constexpr float kZzPivotNowCm = 21.0f;
 // v1.4 (2026-11-23): a SMALL turn needs less room. kZzPivotNowCm (v1.2) was applied to every
 // turn, also to an 8..9 deg realign: driving beside a wall with a 8..13 cm gap (diagonal
-// ~17 cm) the realign toward the wall was refused and the zigzag handed over (reproduced in the
-// scenario test; the 20 deg simulation stays at 60.3 %: that v1.2 drop comes from looking while
-// backing out, not from this rule).
+// ~17 cm) the realign toward the wall was refused and the zigzag handed over.
 // Turning by t the front corner (26 cm ahead of the axle, 15 cm beside the centre line) moves
 // sideways by 26 sin t - 15 (1 - cos t): 3.9 cm at 9 deg, 8.4 cm at 20 deg, 15 cm at 60 deg.
 // Needed diagonal = (that + kZzPivotMarginCm + 1.5 cm sonar offset) / sin 45, at least
@@ -283,14 +275,11 @@ constexpr float kZzDeadEndAvoidDeg = 45.0f;
 // Started when: (1) at a lane end no side has the pivot room; (2) a sweep pivot at a lane end
 // with the front blocked got TURN_TOO_CLOSE (it continues the same way); (3) the shift is
 // blocked after a 90 deg turn and the other sweep side is blocked too (or already flipped).
-// All values come from a 2D MODEL (geometry script, not in the repo: chamfered 40 x 30 cm body,
-// diagonal sonars on the bumper chamfers, +-15 deg beams, +-5 deg overshoot, +-1 cm noise,
-// 3.5 cm per pulse; offsets +-6 cm, front gap 10..20 cm): corridor 60 cm 101/120 turned round,
-// 62 cm 116/120, 64+ cm all; 54 cm and less refused / gave up; no contact at any width (closest
-// 3.4 cm). NOT measured on the floor.
+// The room limits below are CALCULATED from the body shape (40 x 30 cm, diagonal sonars on the
+// bumper chamfers, 5 deg overshoot), NOT measured on the floor.
 constexpr float kZzUTurnStepDeg = 15.0f;
 // Step from >= 15 deg: the corner's sideways travel over 15 deg + 5 deg overshoot is <= ~4.4 cm
-// (model), the diagonal reads ~ the body gap from ~30 deg on: 8 cm leaves >= ~3 cm.
+// (calculated), the diagonal reads ~ the body gap from ~30 deg on: 8 cm leaves >= ~3 cm.
 constexpr float kZzUTurnSideCm = 8.0f;
 constexpr float kZzUTurnFrontCm = 5.0f;
 // The FIRST step (from the lane heading) needs the side memory >= pivotRoomCm(this) (15 deg
@@ -310,7 +299,7 @@ constexpr float kZzUTurnReverseCm = 6.0f;
 // turning right (turning-side diagonal down to 6.4 cm), U-turn done in 15 s; no wall contact
 // seen in the video.
 constexpr uint8_t kZzUTurnMaxReverses = 4;
-// Rear corners (no sensor) swing up to ~3.6 cm beyond the body side opposite the turn (model:
+// Rear corners (no sensor) swing up to ~3.6 cm beyond the body side opposite the turn (calculated:
 // chamfered rear corner at 18.6 cm from the axle, half width 15). Only checked when the U-turn
 // starts: side gap estimate (0.7071 x diagonal - 1.5, as pivotRoomCm) - this -
 // kZzUTurnRearMarginCm must be >= 0.
@@ -370,9 +359,8 @@ constexpr uint32_t kZzSidesUnknownUs = 300000UL;
 // is done (sweeping back would only re-clean it). In the first regions: wander reactively at
 // least kZzExploreUs to reach another region, then start new lanes there. From region
 // kZzDoneRegions on (or when lane 1 started at the edge): phase DONE, stopped until reset.
-// Why 3 (2026-11-10, 2D sim, 10 min): DONE already in region 1 stopped the furnished room after
-// 58 s at 16.8 % (v3 explored on: 47.5 %; reactive only: 29.3 %) - a sofa corner made the first
-// region tiny; the empty rooms are hardly affected.
+// Why 3 (2026-11-10): furniture (a sofa corner) can make the first region tiny; DONE already in
+// region 1 would then stop the robot with most of the room uncleaned.
 constexpr uint8_t kZzFlipsPerRegion = 2;
 constexpr uint16_t kZzDoneRegions = 3;
 constexpr uint32_t kZzExploreUs = 12000000UL;

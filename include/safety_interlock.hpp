@@ -53,9 +53,8 @@ constexpr uint32_t kCliffMinPathUs = 150000UL;
 // A HIGH read this long after a forward run stopped still counts as that run (coasting robot).
 constexpr uint32_t kCliffCoastUs = 400000UL;
 // kCliffMaxNear edges in a row without a straight forward run of kCliffFreeRunUs between
-// them: the robot is boxed in by edges -> held stop. (First idea "3 edges in 30 s" stopped the
-// 2D simulation of a step along a wall after a few lanes: the zigzag meets that edge at every
-// second lane end, every ~10 s. A lane is >= 2 s of straight driving, a trap is not.)
+// them: the robot is boxed in by edges -> held stop. ("3 edges in 30 s" would not do:
+// beside a step along a wall the zigzag meets that edge at every second lane end, every ~10 s. A lane is >= 2 s of straight driving, a trap is not.)
 constexpr uint8_t kCliffMaxNear = 3;
 constexpr uint32_t kCliffFreeRunUs = 2000000UL;  // ~68 cm at 34 cm/s
 // Speeds used to turn forward time into allowed reverse time.

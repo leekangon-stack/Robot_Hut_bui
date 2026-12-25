@@ -3,7 +3,7 @@
 #include <cstdint>
 
 namespace robot {
-// Log history for the WiFi log page. Pure logic (host-tested); the caller does the locking.
+// Log history for the WiFi log page. Pure logic; the caller does the locking.
 //
 // Every byte ever appended has an absolute number (sequence). The ring keeps the newest
 // N bytes. A reader asks "give me bytes from sequence X" and gets back the next sequence

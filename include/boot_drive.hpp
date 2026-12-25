@@ -21,7 +21,7 @@ constexpr uint8_t kMaxTurnSegments = 8;
 // 2026-12-15: 200 -> 300 ms, heavier robot (suction motor): 200 ms moved ~3.6 cm (log 15/12),
 // was ~5.6 cm on 12/12. Still at most kMaxReverseSegments pulses per kReverseRefillUs.
 constexpr uint32_t kReverseMaxUs = 300000UL;
-// Request STOP early to leave scheduling margin (GPIO tests step at 1 ms).
+// Request STOP early to leave scheduling margin.
 constexpr uint32_t kReverseStopUs = kReverseMaxUs - 2000UL;
 constexpr uint8_t kMaxReverseSegments = 2;
 // Short recheck after the pivot budget is used up (the pivot budget is renewed afterwards).
@@ -108,9 +108,8 @@ constexpr float kStepPivotFrontCm = 5.0f;
 // for every pivot until the episode ends (kDeadEndExitDeg); no room that way -> one reverse
 // pulse (rear check, at most kLockMaxReverses, only while turned <= kDeadEndExitDeg).
 // 2026-12-22 review (A, user approved): "never the other way" could stand for good once the
-// pulses were used up. Scratch 2D MODEL of a 63 cm dead end (not a floor measurement), 100 runs:
-// up to ~21 s standing with the MPU (until the zigzag's 20 s limit), 28 runs standing > 25 s
-// without it, up to the 2 min end (MISSING / CAL_FAIL: nothing else ends the lock). Now the lock is given up when the
+// pulses were used up: with the MPU until the zigzag's 20 s limit, without it (MISSING / CAL_FAIL)
+// nothing else ended the lock. Now the lock is given up when the
 // locked way is used up and the other way has the step room; a used pulse comes back after
 // kReverseRefillUs like every blind reverse, and giving up the lock does not renew them.
 constexpr uint8_t kLockMaxReverses = 4;

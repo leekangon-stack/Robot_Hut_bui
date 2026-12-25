@@ -3,8 +3,8 @@
 #include "safety_interlock.hpp"
 #include "zigzag.hpp"
 
-// Phone control over the robot's WiFi page (2026-11-29). Pure logic, tested on the PC
-// (tests/test_remote.cpp). The web server task (core 0) only fills a RemoteInbox; the robot
+// Phone control over the robot's WiFi page (2026-11-29). Pure logic, no hardware
+// access. The web server task (core 0) only fills a RemoteInbox; the robot
 // loop reads a copy every pass and turns it into planner actions and manual motions, which
 // still go through RangeBank::decide and SafetyRuntime like every other motion.
 //

@@ -1208,7 +1208,7 @@ Decision ZigzagDrive::decideStep(float l, float c, float r, float yaw, uint32_t 
           if (!flipSweep()) return regionDone(nowUs);
         } else {
           // 2026-12-21 (A): front blocked and no side with the pivot room: turn round in steps
-          // (kZzUTurnStepDeg) toward the side with more room, if the model says it can.
+          // (kZzUTurnStepDeg) toward the side with more room, if the room check says it can.
           Decision d;
           if (c < kZzFrontStartCm && !room(toLeft) && !room(!toLeft) &&
               tryUTurn(0, false, l, c, r, yaw, nowUs, d))

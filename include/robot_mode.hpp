@@ -3,13 +3,8 @@
 // ROBOT_ZIGZAG_MODE
 //   1 = zigzag lanes with the MPU6050 (falls back to obstacle avoidance when needed)
 //   0 = obstacle avoidance only (autonomy-v4, as before the MPU)
-// (Host tests on the PC build 0; the zigzag has its own 2D simulation test.)
 #ifndef ROBOT_ZIGZAG_MODE
-#ifdef ARDUINO_ARCH_ESP32
 #define ROBOT_ZIGZAG_MODE 1
-#else
-#define ROBOT_ZIGZAG_MODE 0
-#endif
 #endif
 
 // ROBOT_WIFI_LOG
@@ -21,11 +16,7 @@
 // Transmit power is kept low (ROBOT_WIFI_TX_QDBM, 0.25 dBm steps) to limit the radio
 // current peaks: the sonar already loses its signal when the 5 V rail sags (log 10-11/11).
 #ifndef ROBOT_WIFI_LOG
-#ifdef ARDUINO_ARCH_ESP32
 #define ROBOT_WIFI_LOG 1
-#else
-#define ROBOT_WIFI_LOG 0
-#endif
 #endif
 #ifndef ROBOT_WIFI_AP_SSID
 #define ROBOT_WIFI_AP_SSID "Robot Hutbui"  // 2026-12-12: renamed (was Robot-CV05)

@@ -9,9 +9,7 @@
 #include "zigzag.hpp"
 #include "wifi_log.hpp"
 #include <cstdio>
-#ifdef ARDUINO_ARCH_ESP32
 #include <esp_system.h>
-#endif
 
 namespace {
 robot::SafetyRuntime safety;
@@ -179,7 +177,6 @@ uint8_t motorPins() {
   return mask;
 }
 
-#ifdef ARDUINO_ARCH_ESP32
 // Why the ESP32 started (it remembers the cause of the previous reset). Added 12/11 because
 // the robot restarted right after every motor start (suspected battery sag -> BROWNOUT;
 // PANIC/WDT would mean a software fault instead).
@@ -198,7 +195,6 @@ const char* resetReasonName(esp_reset_reason_t reason) {
     default: return "UNKNOWN";
   }
 }
-#endif
 
 }  // namespace
 
@@ -226,7 +222,6 @@ void setup() {
   }
 #endif
 #endif
-#ifdef ARDUINO_ARCH_ESP32
   {
     // First line of every run: why the previous run ended (e.g. RESET=BROWNOUT).
     char boot[64];
@@ -244,7 +239,6 @@ void setup() {
     }
 #endif
   }
-#endif
 #if !ROBOT_IR_ENABLED
   // robot_mode.hpp: floor IR switched off (temporary, broken LM393): no cliff protection.
   logger.note("IR_DISABLED: floor IR ignored (ROBOT_IR_ENABLED 0) - no drop protection\n");

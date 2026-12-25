@@ -659,8 +659,8 @@ Decision BootDrive::tick(bool irFault, uint32_t nowUs) {
     }
     // 2026-12-22 review: front <= kReverseTriggerCm here means no reverse is allowed (rear blocked,
     // or turned away from the dead end). A normal pivot would be cut on its first tick by the
-    // "stop before reversing" rule above, again and again (2D MODEL, furnished room: L 17, C 17,
-    // R 35, ~32 s standing). Short checked steps instead, as everywhere else without a reverse.
+    // "stop before reversing" rule above, again and again (e.g. L 17, C 17,
+    // R 35: the robot would just stand). Short checked steps instead, as everywhere else without a reverse.
     if (enableReverse_ && front <= kReverseTriggerCm) {
       Decision d;
       if (lockedStep(left, front, right, nowUs, d)) return d;

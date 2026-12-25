@@ -4,7 +4,7 @@
 
 namespace robot {
 // Turn to an absolute yaw angle using the MPU6050. Pure logic: yaw, rate and time in,
-// motor request out. No hardware access, so it is fully host-testable.
+// motor request out. No hardware access.
 //
 // Measured on the robot (floor runs + turn test, 2026-11-06):
 //   pivot rate 20..86 deg/s (varies run to run), coast after cut-off = about 0.042 s x rate
@@ -32,9 +32,7 @@ constexpr uint8_t kTurnMaxCorrections = 2;
 constexpr uint32_t kTurnSettleUs = 300000UL;
 // One pulse may last at most this long (slowest measured 35 deg/s -> 90 deg in ~2.6 s).
 // A slow but moving turn (~15 deg/s, logs 16/11, 30/11) that hits it rests 0.3 s and goes on
-// (retry), so it still finishes. 2026-11-30: 6.5 s was tried with the 1.2 s stall window and
-// left out: the 2D simulation "furnished, sonar dropouts" fell 31.4 -> 26.2 % with one reverse
-// collision of the reactive mode (different turn timing); with 3.5 s every scenario is unchanged.
+// (retry), so it still finishes.
 constexpr uint32_t kTurnPulseMaxUs = 3500000UL;
 // Stalled: yaw moved less than kTurnStallDeg during kTurnStallUs while the motors were on.
 // 2026-11-30: 0.6 -> 1.2 s. Log 30/11 17:05 (174 TURN_FAILED): every pivot ran exactly

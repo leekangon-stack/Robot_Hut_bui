@@ -232,7 +232,3 @@ Log xem được ở tab Log trên điện thoại hoặc qua cáp USB.
 - Pin 3S đầy là 12,6 V (4,20 V mỗi cell). Ngừng chạy và sạc khi có cell dưới 3,5 V lúc chạy hoặc 3,7 V lúc nghỉ.
 - Luôn sạc ở chế độ cân bằng (BALANCE). Không dùng pin bị phồng hoặc có cell lệch trên 0,1 V.
 - Nếu log báo `BROWNOUT`: kiểm tra pin, siết lại dây nguồn ở L298N và mạch hạ áp, gắn tụ lọc ở ngõ vào L298N và ngõ ra mạch hạ áp.
-
-## Thư mục kiểm tra
-
-Thư mục `tests/` là các bài kiểm tra trên máy tính dùng tới ngày 12/12/2026, chưa cập nhật theo ngưỡng của bản cuối. Khi khác với README thì lấy README và mã nguồn làm chuẩn.
