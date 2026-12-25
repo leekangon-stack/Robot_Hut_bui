@@ -1,6 +1,5 @@
 # Robot hút bụi
 
-Bản cuối dùng để báo cáo, cập nhật 25/12/2026.
 
 Robot hút bụi tự chạy dùng ESP32-S3. Robot quét sàn theo làn song song (zigzag), giữ hướng bằng cảm biến góc MPU6050, tránh vật cản bằng 3 siêu âm và tự dừng khi hết giờ hoặc quét xong. Người dùng theo dõi và điều khiển robot bằng điện thoại qua WiFi của chính robot, không cần Internet.
 
